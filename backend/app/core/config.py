@@ -133,6 +133,40 @@ class Settings:
             "ai-delivery-engineer-verification",
         ),
     )
+    delivery_api_token: str | None = os.getenv("AI_DELIVERY_API_TOKEN")
+    delivery_worker_enabled: bool = (
+        os.getenv(
+            "AI_DELIVERY_WORKER_ENABLED",
+            "true"
+            if os.getenv("REPOSITORY_INTELLIGENCE_DATABASE_URL")
+            else "false",
+        ).lower()
+        == "true"
+    )
+    delivery_max_concurrency: int = _int_env(
+        "AI_DELIVERY_MAX_CONCURRENCY",
+        2,
+    )
+    delivery_max_attempts: int = _int_env(
+        "AI_DELIVERY_MAX_ATTEMPTS",
+        3,
+    )
+    delivery_specialist_timeout_seconds: int = _int_env(
+        "AI_DELIVERY_SPECIALIST_TIMEOUT_SECONDS",
+        900,
+    )
+    delivery_job_timeout_seconds: int = _int_env(
+        "AI_DELIVERY_JOB_TIMEOUT_SECONDS",
+        3600,
+    )
+    delivery_job_lease_seconds: int = _int_env(
+        "AI_DELIVERY_JOB_LEASE_SECONDS",
+        3900,
+    )
+    delivery_poll_interval_seconds: float = _float_env(
+        "AI_DELIVERY_POLL_INTERVAL_SECONDS",
+        1.0,
+    )
 
     max_findings: int = _int_env("AI_REVIEW_MAX_FINDINGS", 30)
     max_context_chars: int = _int_env(
@@ -275,4 +309,32 @@ def validate_verification_settings() -> None:
     if not 1024 <= settings.verification_max_output_bytes <= 1024 * 1024:
         raise ValueError(
             "VERIFICATION_MAX_OUTPUT_BYTES must be between 1024 and 1048576."
+        )
+
+
+def validate_delivery_settings() -> None:
+    if not 1 <= settings.delivery_max_concurrency <= 32:
+        raise ValueError(
+            "AI_DELIVERY_MAX_CONCURRENCY must be between 1 and 32."
+        )
+    if not 1 <= settings.delivery_max_attempts <= 10:
+        raise ValueError("AI_DELIVERY_MAX_ATTEMPTS must be between 1 and 10.")
+    if not 1 <= settings.delivery_specialist_timeout_seconds <= 3600:
+        raise ValueError(
+            "AI_DELIVERY_SPECIALIST_TIMEOUT_SECONDS must be between 1 and 3600."
+        )
+    if not 1 <= settings.delivery_job_timeout_seconds <= 7200:
+        raise ValueError(
+            "AI_DELIVERY_JOB_TIMEOUT_SECONDS must be between 1 and 7200."
+        )
+    if (
+        settings.delivery_job_lease_seconds
+        <= settings.delivery_job_timeout_seconds
+    ):
+        raise ValueError(
+            "AI_DELIVERY_JOB_LEASE_SECONDS must exceed the job timeout."
+        )
+    if not 0.1 <= settings.delivery_poll_interval_seconds <= 60:
+        raise ValueError(
+            "AI_DELIVERY_POLL_INTERVAL_SECONDS must be between 0.1 and 60."
         )

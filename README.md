@@ -213,3 +213,103 @@ Sensitive paths and secret-bearing files are excluded from the workspace and
 listed in the report. Verification is service-level only; it does not publish,
 merge, or modify the original repository. Run deterministic tests from
 `backend/` with `python -m pytest tests/test_phase6_verification.py -q`.
+
+## Phase 7 delivery orchestration
+
+The delivery orchestrator is an independent LangGraph that delegates to the
+existing PR review, code-quality, CI diagnosis, repair, and verification
+services. Specialist workflows remain separate and their reports must match
+the delivery's repository and immutable source commit. The orchestrator does
+not duplicate specialist logic, publish reviews, create fix PRs, or merge.
+
+```text
+Authenticated job API
+        |
+        v
+PostgreSQL job row + lifecycle audit + notification outbox
+        |
+        v
+PostgreSQL lease-claimed worker -- PostgreSQL LangGraph checkpoint
+        |
+        +--> PR review --> code quality --> CI diagnosis
+        |                              |
+        |                              v
+        +--> repair planning --[APPLY_PATCH approval]--> patch application
+                                                       |
+                                                       v
+                                           independent verification
+        |
+        v
+Commit-validated consolidated report
+```
+
+Jobs move through `pending -> running -> completed | partial | failed |
+timed_out | awaiting_approval | cancelled`. Running jobs may also enter
+`cancel_requested`; a worker observes that request and records a cancelled
+terminal report. A worker that disappears leaves a lease; another worker may
+recover the job after the lease expires, resuming from the PostgreSQL
+LangGraph checkpoint. A cancelled job whose worker disappears is finalized as
+cancelled after its lease expires rather than remaining stuck. Retry attempts are bounded by
+`AI_DELIVERY_MAX_ATTEMPTS`. Specialist failures and unavailable results remain
+visible and are never treated as success. The report and lifecycle events
+retain specialist-level status, failure category, and redacted message.
+
+Configure PostgreSQL and apply migrations from `backend/` before running the
+API or workers:
+
+```powershell
+$env:REPOSITORY_INTELLIGENCE_DATABASE_URL = "postgresql+psycopg://user:password@localhost/ai_delivery_engineer"
+$env:AI_DELIVERY_API_TOKEN = "<secret>"
+alembic upgrade head
+```
+
+`0005_delivery_orchestration` creates the job, event, outbox, and global worker
+slot tables. LangGraph's `AsyncPostgresSaver` creates its checkpoint tables
+through its own `setup()` call at worker startup; the PostgreSQL role needs
+permission to create those tables. Set `AI_DELIVERY_WORKER_ENABLED=true` to
+run the polling worker in the API process, or disable it and run a separately
+managed worker from `backend/` with
+`python -m app.modules.delivery.worker`. The default enables the worker only
+when `REPOSITORY_INTELLIGENCE_DATABASE_URL` is configured.
+
+The API is mounted under `/api/v1/delivery`:
+
+- `POST /jobs` creates a job; requires `X-Delivery-Token` and
+  `Idempotency-Key`. Repeated identical submissions return the existing job;
+  mismatched reuse is a conflict. CI delivery IDs are independently
+  deduplicated.
+- `GET /jobs/{job_id}` reads the persisted status and report.
+- `GET /jobs/{job_id}/events` reads lifecycle audit events.
+- `POST /jobs/{job_id}/cancel` requests cancellation.
+
+The request contains `owner`, `repo`, `installation_id`, and a full
+`source_commit_sha`, plus selected workflow inputs such as `pull_number`,
+`run_review`, `run_code_quality`, or `ci_event`. Repair planning requires a
+target ref and stops at the `APPLY_PATCH` approval gate. Patch application
+requires the separately persisted, approved proposal and approval ID; the
+verification request is separately validated. GitHub publication and
+fix-PR creation are not implemented by this phase and remain separate
+approval scopes.
+
+Concurrency uses PostgreSQL worker-slot leases (1-32 slots), not Redis or a
+second queue. Configure `AI_DELIVERY_MAX_CONCURRENCY`,
+`AI_DELIVERY_MAX_ATTEMPTS`, `AI_DELIVERY_SPECIALIST_TIMEOUT_SECONDS`,
+`AI_DELIVERY_JOB_TIMEOUT_SECONDS`, `AI_DELIVERY_JOB_LEASE_SECONDS`, and
+`AI_DELIVERY_POLL_INTERVAL_SECONDS`. Keep concurrency configuration and
+notification-provider configuration consistent across worker replicas. The
+lease must exceed the job timeout. A provider-neutral notification outbox is
+included; without a configured provider, pending notifications are explicitly
+marked `skipped`, not reported as delivered. Provider failures are retried
+with bounded backoff and an idempotency key.
+
+The orchestration LangSmith span contains delivery ID, repository, commit,
+requested workflow names, outcome statuses, and approval transition only.
+Request bodies, source code, findings, and reports are excluded. When LangSmith
+is not configured, the worker and API use structured local logging.
+
+Run offline delivery orchestration tests from `backend/` with
+`python -B -m pytest tests/test_phase7_delivery.py -q`. These tests use
+SQLite, mocked specialists, and `MemorySaver` for graph recovery. PostgreSQL
+job claiming and durable checkpoint recovery have not been verified against a
+live PostgreSQL server. Actual Docker execution for Phase 6 remains
+unverified; verification is therefore not a claim that proposed patches work.
