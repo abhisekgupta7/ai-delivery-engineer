@@ -1,0 +1,54 @@
+[
+  {
+    "case_id": "missing-python-package",
+    "job_id": "install",
+    "conclusion": "failure",
+    "logs": "Run tests\nModuleNotFoundError: No module named 'missing_pkg'",
+    "expected_signals": [
+      {"category": "dependency", "line": 2}
+    ]
+  },
+  {
+    "case_id": "failed-test",
+    "job_id": "tests",
+    "conclusion": "failure",
+    "logs": "FAILED tests/test_math.py::test_division",
+    "expected_signals": [
+      {"category": "test", "line": 1}
+    ]
+  },
+  {
+    "case_id": "typescript-type-error",
+    "job_id": "typecheck",
+    "conclusion": "failure",
+    "logs": "src/app.ts(5,2): error TS2345: Argument type is invalid",
+    "expected_signals": [
+      {"category": "type_check", "line": 1}
+    ]
+  },
+  {
+    "case_id": "hosted-runner-outage",
+    "job_id": "build",
+    "conclusion": "failure",
+    "logs": "Hosted runner is unavailable",
+    "expected_signals": [
+      {"category": "infrastructure", "line": 1}
+    ]
+  },
+  {
+    "case_id": "permission-error",
+    "job_id": "publish",
+    "conclusion": "failure",
+    "logs": "Resource not accessible by integration",
+    "expected_signals": [
+      {"category": "permission", "line": 1}
+    ]
+  },
+  {
+    "case_id": "successful-workflow",
+    "job_id": "build",
+    "conclusion": "success",
+    "logs": "Build completed successfully",
+    "expected_signals": []
+  }
+]

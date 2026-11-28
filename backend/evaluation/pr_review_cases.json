@@ -1,0 +1,50 @@
+[
+  {
+    "case_id": "unguarded-division",
+    "scenario": "A newly added division can fail when count is zero.",
+    "changed_files": [
+      {
+        "filename": "src/summary.py",
+        "content": "def average(total, count):\n    return total / count\n",
+        "patch": "@@ -0,0 +1,2 @@\n+def average(total, count):\n+    return total / count"
+      }
+    ],
+    "expected_findings": [
+      {
+        "category": "correctness",
+        "file_path": "src/summary.py",
+        "line": 2
+      }
+    ]
+  },
+  {
+    "case_id": "embedded-credential",
+    "scenario": "A credential-like value is committed in source.",
+    "changed_files": [
+      {
+        "filename": "src/client.py",
+        "content": "API_KEY = \"example-not-a-secret\"\n",
+        "patch": "@@ -0,0 +1 @@\n+API_KEY = \"example-not-a-secret\""
+      }
+    ],
+    "expected_findings": [
+      {
+        "category": "security",
+        "file_path": "src/client.py",
+        "line": 1
+      }
+    ]
+  },
+  {
+    "case_id": "benign-refactor",
+    "scenario": "A straightforward assignment introduces no defect.",
+    "changed_files": [
+      {
+        "filename": "src/value.ts",
+        "content": "export const nextValue = currentValue;\n",
+        "patch": "@@ -0,0 +1 @@\n+export const nextValue = currentValue;"
+      }
+    ],
+    "expected_findings": []
+  }
+]

@@ -1,0 +1,186 @@
+[
+  {
+    "case_id": "python-unused-import",
+    "context": {
+      "pull_request": {"head_sha": "fixture-python-unused"},
+      "changed_files": [
+        {
+          "filename": "src/loader.py",
+          "status": "added",
+          "content": "import json\n\ndef load():\n    return 1\n",
+          "patch": "@@ -0,0 +1,4 @@\n+import json\n+\n+def load():\n+    return 1"
+        }
+      ],
+      "static_analysis": {"files": []}
+    },
+    "expected_findings": [
+      {
+        "category": "maintainability",
+        "file_path": "src/loader.py",
+        "line": 1
+      }
+    ]
+  },
+  {
+    "case_id": "unfinished-placeholder",
+    "context": {
+      "pull_request": {"head_sha": "fixture-placeholder"},
+      "changed_files": [
+        {
+          "filename": "src/worker.py",
+          "status": "added",
+          "content": "# TODO: implement retry\n\ndef run():\n    return None\n",
+          "patch": "@@ -0,0 +1,4 @@\n+# TODO: implement retry\n+\n+def run():\n+    return None"
+        }
+      ],
+      "static_analysis": {"files": []}
+    },
+    "expected_findings": [
+      {
+        "category": "placeholder",
+        "file_path": "src/worker.py",
+        "line": 1
+      }
+    ]
+  },
+  {
+    "case_id": "high-complexity-function",
+    "context": {
+      "pull_request": {"head_sha": "fixture-complexity"},
+      "changed_files": [
+        {
+          "filename": "src/dispatch.py",
+          "status": "added",
+          "content": "def dispatch(value):\n    if value == 0: return 0\n    if value == 1: return 1\n    if value == 2: return 2\n    if value == 3: return 3\n    if value == 4: return 4\n    if value == 5: return 5\n    if value == 6: return 6\n    if value == 7: return 7\n    if value == 8: return 8\n    if value == 9: return 9\n    return value\n",
+          "patch": "@@ -0,0 +1,12 @@\n+def dispatch(value):\n+    if value == 0: return 0\n+    if value == 1: return 1\n+    if value == 2: return 2\n+    if value == 3: return 3\n+    if value == 4: return 4\n+    if value == 5: return 5\n+    if value == 6: return 6\n+    if value == 7: return 7\n+    if value == 8: return 8\n+    if value == 9: return 9\n+    return value"
+        }
+      ],
+      "static_analysis": {"files": []}
+    },
+    "expected_findings": [
+      {
+        "category": "complexity",
+        "file_path": "src/dispatch.py",
+        "line": 1
+      }
+    ]
+  },
+  {
+    "case_id": "unresolved-import",
+    "context": {
+      "pull_request": {"head_sha": "fixture-import"},
+      "changed_files": [
+        {
+          "filename": "src/service.py",
+          "status": "added",
+          "content": "from .missing import process\n\nprocess()\n",
+          "patch": "@@ -0,0 +1,3 @@\n+from .missing import process\n+\n+process()"
+        }
+      ],
+      "static_analysis": {
+        "files": [
+          {
+            "path": "src/service.py",
+            "dependencies": [
+              {
+                "source": ".missing",
+                "status": "unresolved",
+                "line": 1
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "expected_findings": [
+      {
+        "category": "correctness",
+        "file_path": "src/service.py",
+        "line": 1
+      }
+    ]
+  },
+  {
+    "case_id": "parser-syntax-diagnostic",
+    "context": {
+      "pull_request": {"head_sha": "fixture-syntax"},
+      "changed_files": [
+        {
+          "filename": "src/broken.ts",
+          "status": "added",
+          "content": "const result = ;\n",
+          "patch": "@@ -0,0 +1 @@\n+const result = ;"
+        }
+      ],
+      "static_analysis": {
+        "files": [
+          {
+            "path": "src/broken.ts",
+            "syntax_diagnostics": [
+              {
+                "line": 1,
+                "message": "Parser reported an unexpected semicolon."
+              }
+            ],
+            "dependencies": []
+          }
+        ]
+      }
+    },
+    "expected_findings": [
+      {
+        "category": "correctness",
+        "file_path": "src/broken.ts",
+        "line": 1
+      }
+    ]
+  },
+  {
+    "case_id": "clean-python",
+    "context": {
+      "pull_request": {"head_sha": "fixture-clean"},
+      "changed_files": [
+        {
+          "filename": "src/clean.py",
+          "status": "added",
+          "content": "def clean(value):\n    return value + 1\n",
+          "patch": "@@ -0,0 +1,2 @@\n+def clean(value):\n+    return value + 1"
+        }
+      ],
+      "static_analysis": {"files": []}
+    },
+    "expected_findings": []
+  },
+  {
+    "case_id": "future-import-and-export",
+    "context": {
+      "pull_request": {"head_sha": "fixture-export"},
+      "changed_files": [
+        {
+          "filename": "src/public_api.py",
+          "status": "added",
+          "content": "from __future__ import annotations\nfrom package.impl import Exported\n__all__ = [\"Exported\"]\n",
+          "patch": "@@ -0,0 +1,3 @@\n+from __future__ import annotations\n+from package.impl import Exported\n+__all__ = [\"Exported\"]"
+        }
+      ],
+      "static_analysis": {"files": []}
+    },
+    "expected_findings": []
+  },
+  {
+    "case_id": "todo-text-in-string",
+    "context": {
+      "pull_request": {"head_sha": "fixture-string"},
+      "changed_files": [
+        {
+          "filename": "src/message.js",
+          "status": "added",
+          "content": "const message = \"TODO: a literal message\";\n",
+          "patch": "@@ -0,0 +1 @@\n+const message = \"TODO: a literal message\";"
+        }
+      ],
+      "static_analysis": {"files": []}
+    },
+    "expected_findings": []
+  }
+]
