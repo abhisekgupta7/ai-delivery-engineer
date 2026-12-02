@@ -11,17 +11,25 @@ A full-stack application for AI-assisted software delivery operations.
 
 ## Run locally
 
-Start the backend:
+The full API requires PostgreSQL, OIDC settings, a registered organization and
+repository, GitHub App credentials, and a Gemini key for AI workflows. For
+feature development, install backend dependencies and run the offline tests:
 
 ```powershell
 cd backend
 python -m pip install -r requirements.txt
-python -m uvicorn app.main:app --reload --port 8000
+python -m pytest -q tests
 ```
 
-Start the frontend:
+To run the application locally, configure the required environment variables
+listed in [Production hardening and operations](#production-hardening-and-operations),
+apply migrations, then start the backend and frontend separately:
 
 ```powershell
+cd backend
+alembic upgrade head
+python -m uvicorn app.main:app --reload --port 8000
+
 cd frontend
 npm install
 npm run dev
@@ -30,6 +38,10 @@ npm run dev
 Open http://localhost:3000. The backend health endpoint is available at http://localhost:8000/health.
 
 ## Docker Compose
+
+Compose requires the OIDC/GitHub/Gemini settings and secret files named by the
+environment variables in `docker-compose.yml`. It does not mount the Docker
+socket into the backend.
 
 ```powershell
 docker compose up --build
@@ -58,13 +70,14 @@ matches the snapshot file changes. Otherwise the service performs a full index.
 ## PR quality analysis
 
 The backend exposes `POST /api/v1/quality/run` for a separate, read-only
-code-quality analysis workflow. Configure `AI_CODE_QUALITY_API_TOKEN`,
+code-quality analysis workflow. Configure
 `AI_CODE_QUALITY_ENABLED`, `AI_CODE_QUALITY_MAX_FINDINGS`,
 `AI_CODE_QUALITY_MAX_CONTEXT_CHARS`, `AI_CODE_QUALITY_MIN_CONFIDENCE`,
 `GEMINI_API_KEY`, and the GitHub App credentials.
-Send the quality token as `X-Code-Quality-Token` together with `owner`, `repo`,
-`pull_number`, and `installation_id`. Unlike the PR review endpoint, quality
-analysis has no publication option; it never submits a GitHub review.
+Authenticate with an OIDC bearer token and `X-Organization-ID`; the requested
+repository and installation must be registered to that organization. Unlike
+the PR review endpoint, quality analysis has no publication option; it never
+submits a GitHub review.
 
 Both workflows consume repository intelligence at the PR head commit. Static
 checks run locally and semantic findings are validated against added diff lines.
@@ -82,12 +95,14 @@ labeled dataset.
 
 ## CI/CD diagnosis
 
-The GitHub webhook endpoint also accepts `workflow_run`, `workflow_job`,
+The GitHub webhook endpoint accepts `workflow_run`, `workflow_job`,
 `check_run`, and `check_suite` events. Subscribe the GitHub App webhook to
 those events and configure `GITHUB_WEBHOOK_SECRET`; requests are HMAC-verified
 before parsing. The App needs read access to Actions, Checks, and repository
-contents. CI diagnosis requires `GEMINI_API_KEY` and the existing GitHub App
-credentials.
+contents. The handler deduplicates and persists eligible events as delivery
+jobs, then acknowledges them; it does not run AI diagnosis inline. The
+background delivery worker performs diagnosis at the webhook commit SHA.
+CI diagnosis requires `GEMINI_API_KEY` and the existing GitHub App credentials.
 
 CI event deduplication uses the shared PostgreSQL database configured by
 `REPOSITORY_INTELLIGENCE_DATABASE_URL`. Apply migrations from `backend/` before
@@ -97,13 +112,13 @@ enabling CI webhooks:
 alembic upgrade head
 ```
 
-Set `CI_DIAGNOSIS_ENABLED=true` to process failed terminal events. Success and
+Set `CI_DIAGNOSIS_ENABLED=true` to queue failed terminal events. Success and
 non-terminal events are recorded as ignored. The handler fails closed if the
 database is unavailable or migrations have not been applied. Log archives and
 prompt context are bounded by `CI_MAX_LOG_ARCHIVE_BYTES`, `CI_MAX_LOG_CHARS`,
 and `CI_MAX_CONTEXT_CHARS`; captured logs and model output are redacted and
-validated against the exact event commit. Diagnosis is returned to the webhook
-caller only; it does not post GitHub comments or modify repositories.
+validated against the exact event commit. Diagnosis does not post GitHub
+comments or modify repositories.
 
 Run the deterministic CI fixture and workflow tests from `backend/` with
 `python -m pytest tests/test_phase4_ci.py -q`. The small hand-authored
@@ -120,7 +135,7 @@ Planning uses repository intelligence to constrain eligible paths, generates
 complete file content through structured model output, and creates a
 deterministic unified diff. It never executes generated text.
 
-Repair operations require the shared database and migration `0003`:
+Repair operations require the shared database and current migrations:
 
 ```powershell
 cd backend
@@ -139,10 +154,10 @@ The application lifecycle is deliberately separate:
 4. `cleanup_repair_workspace(...)` removes the workspace and records the
    cleanup.
 
-The approval call must be made from an identity-authenticated human interface;
-the service stores the supplied actor identifier but this repository does not
-yet provide that UI/API authentication adapter. `PUBLISH_GITHUB_PR` is a
-separate approval scope, but Phase 5 has no PR publishing implementation.
+The Phase 8 approvals API derives the approving issuer and subject from the
+validated OIDC bearer token and enforces the organization approver role.
+`PUBLISH_GITHUB_PR` is a separate approval scope, but PR publishing is not
+implemented.
 No repair is triggered by a webhook, and no GitHub branch or repository
 worktree is modified.
 
@@ -259,7 +274,6 @@ API or workers:
 
 ```powershell
 $env:REPOSITORY_INTELLIGENCE_DATABASE_URL = "postgresql+psycopg://user:password@localhost/ai_delivery_engineer"
-$env:AI_DELIVERY_API_TOKEN = "<secret>"
 alembic upgrade head
 ```
 
@@ -272,10 +286,12 @@ managed worker from `backend/` with
 `python -m app.modules.delivery.worker`. The default enables the worker only
 when `REPOSITORY_INTELLIGENCE_DATABASE_URL` is configured.
 
-The API is mounted under `/api/v1/delivery`:
+The API is mounted under `/api/v1/delivery`. Requests require an OIDC bearer
+token and `X-Organization-ID`; repository and installation ownership are
+checked against the organization's registry:
 
-- `POST /jobs` creates a job; requires `X-Delivery-Token` and
-  `Idempotency-Key`. Repeated identical submissions return the existing job;
+- `POST /jobs` creates a job; requires `Idempotency-Key`. Repeated identical
+  submissions return the existing job;
   mismatched reuse is a conflict. CI delivery IDs are independently
   deduplicated.
 - `GET /jobs/{job_id}` reads the persisted status and report.
@@ -313,3 +329,79 @@ SQLite, mocked specialists, and `MemorySaver` for graph recovery. PostgreSQL
 job claiming and durable checkpoint recovery have not been verified against a
 live PostgreSQL server. Actual Docker execution for Phase 6 remains
 unverified; verification is therefore not a claim that proposed patches work.
+
+## Production hardening and operations
+
+The API validates OIDC JWT signatures using `OIDC_ISSUER`, `OIDC_AUDIENCE`,
+and `OIDC_JWKS_URL`. Create the first organization only with the configured
+`PLATFORM_BOOTSTRAP_ISSUER` and `PLATFORM_BOOTSTRAP_SUBJECT`; that identity is
+the initial owner. Owners/admins manage organization members and registered
+GitHub installations/repositories through `/api/v1/platform`. Organization
+roles are `owner`, `admin`, `approver`, `operator`, and `viewer`. The
+`X-Organization-ID` header selects a tenant; it does not grant access without
+an OIDC-authenticated membership. Do not send approver or installation
+identity fields as a substitute for authorization.
+
+Organization owners set `max_concurrent_jobs`, `daily_job_limit`, and
+`daily_model_token_limit` when creating an organization (defaults: 2 active
+jobs, 100 jobs/day, and 1,000,000 estimated model tokens/day). Before each
+provider call, the platform reserves a conservative estimate based on prompt
+length and configured maximum output tokens. Failed calls are not refunded,
+so this is an operational usage guard rather than provider-billing
+reconciliation; `/metrics` token and cost data is separately estimated from
+provider callback usage when available.
+
+Use the PostgreSQL SQLAlchemy URL in
+`REPOSITORY_INTELLIGENCE_DATABASE_URL` and apply migrations before serving
+traffic:
+
+```powershell
+cd backend
+$env:REPOSITORY_INTELLIGENCE_DATABASE_URL = "postgresql+psycopg://ade:password@localhost/ai_delivery_engineer"
+alembic upgrade head
+```
+
+Back up with `pg_dump --format=custom`; restore into a new, empty database
+first, validate it, and only then switch application traffic:
+
+```powershell
+pg_dump -h db.example -U ade -d ai_delivery_engineer --format=custom --file=ade.dump
+createdb -h db.example -U ade ai_delivery_engineer_restore
+pg_restore -h db.example -U ade -d ai_delivery_engineer_restore --exit-on-error ade.dump
+psql -h db.example -U ade -d ai_delivery_engineer_restore -c "SELECT version_num FROM alembic_version"
+```
+
+Keep the backup, database credentials, and OIDC/GitHub/Gemini secrets outside
+the repository. Schedule and monitor backups, encrypt them at rest, and
+regularly test restore to a separate database. For rollback, stop workers,
+restore the previous application image, and apply only a reviewed database
+migration rollback or restore; do not assume an application rollback also
+reverses schema changes. The backup/restore commands were exercised against
+the isolated PostgreSQL test cluster; production backup retention, encryption,
+and deployment rollback have not been tested.
+
+Compose binds API ports to loopback, uses secret files, a read-only backend
+root filesystem, non-root execution, dropped capabilities, and CPU/memory/PID
+limits. The backend intentionally has no Docker socket. Verification requires
+a separately operated, restricted Docker execution service/host and is not
+ready in the Compose deployment as written. Do not enable verification until
+that boundary, actual container execution, disk quotas, and cleanup have been
+tested. Image references in the backend Dockerfile and Compose file are
+digest-pinned; the Docker build has not been run in this environment.
+
+`/health` is a liveness endpoint; `/ready` checks configured dependencies and
+runtime prerequisites; `/metrics` exposes process-local Prometheus metrics.
+Metrics are not a durable monitoring backend and must be scraped and protected
+by deployment infrastructure. Configure rate limits, secure TLS termination,
+network policy, secret rotation, PostgreSQL backups, and monitoring before
+production exposure. Cost metrics are estimates when pricing variables are
+configured, not provider billing records.
+
+Validation evidence is separated deliberately: the offline/unit and SQLite
+tests run with `python -m pytest -q tests` from `backend/`. Set
+`ADE_POSTGRES_TEST_URL` to a disposable PostgreSQL database to run real
+migration, concurrency, rollback, idempotency, and checkpoint-recreation
+tests with `python -m pytest -q tests/test_phase8_postgres.py`. Actual Docker
+execution, live GitHub integration, production deployment, and backup/restore
+remain unverified unless separately exercised; passing unit or PostgreSQL
+tests does not establish those claims.

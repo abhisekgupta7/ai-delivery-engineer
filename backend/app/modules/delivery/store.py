@@ -5,7 +5,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from sqlalchemy import and_, or_, select, update
+from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -14,6 +14,7 @@ from app.db.models import (
     DeliveryJobRecord,
     DeliveryNotificationRecord,
     DeliveryWorkerSlotRecord,
+    PlatformOrganizationRecord,
 )
 from app.modules.ci.redaction import redact_secrets
 from app.modules.delivery.schemas import (
@@ -31,6 +32,10 @@ class DeliveryJobConflict(RuntimeError):
 
 
 class DeliveryJobNotFound(RuntimeError):
+    pass
+
+
+class DeliveryQuotaExceeded(RuntimeError):
     pass
 
 
@@ -87,11 +92,15 @@ class SqlAlchemyDeliveryStore:
         self,
         request: DeliveryRequest,
         idempotency_key: str,
+        *,
+        organization_id: str,
+        created_by_issuer: str,
+        created_by_subject: str,
     ) -> tuple[DeliveryJob, bool]:
         if not 8 <= len(idempotency_key) <= 200:
             raise ValueError("Idempotency key length must be 8-200 characters.")
         key_digest = hashlib.sha256(
-            idempotency_key.encode("utf-8")
+            f"{organization_id}:{idempotency_key}".encode("utf-8")
         ).hexdigest()
         request_digest = self.request_digest(request)
         event_delivery_id = (
@@ -103,8 +112,59 @@ class SqlAlchemyDeliveryStore:
         job_id = str(request.delivery_id)
         try:
             with self._sessions.begin() as session:
+                organization = session.scalar(
+                    select(PlatformOrganizationRecord)
+                    .where(
+                        PlatformOrganizationRecord.organization_id
+                        == organization_id
+                    )
+                    .with_for_update()
+                )
+                if organization is None:
+                    raise DeliveryJobNotFound(
+                        "Organization was not found."
+                    )
+                existing = session.scalar(
+                    select(DeliveryJobRecord).where(
+                        DeliveryJobRecord.organization_id == organization_id,
+                        or_(
+                            DeliveryJobRecord.idempotency_key == key_digest,
+                            and_(
+                                event_delivery_id is not None,
+                                DeliveryJobRecord.source_event_delivery_id
+                                == event_delivery_id,
+                            ),
+                        ),
+                    )
+                )
+                if existing is not None:
+                    if existing.request_digest != request_digest:
+                        raise DeliveryJobConflict(
+                            "Idempotency key or source event is bound to another "
+                            "delivery request."
+                        )
+                    return _job_model(existing), True
+                day_start = now.replace(
+                    hour=0,
+                    minute=0,
+                    second=0,
+                    microsecond=0,
+                )
+                daily_count = session.scalar(
+                    select(func.count(DeliveryJobRecord.job_id)).where(
+                        DeliveryJobRecord.organization_id == organization_id,
+                        DeliveryJobRecord.created_at >= day_start,
+                    )
+                ) or 0
+                if daily_count >= organization.daily_job_limit:
+                    raise DeliveryQuotaExceeded(
+                        "Organization daily delivery-job limit has been reached."
+                    )
                 record = DeliveryJobRecord(
                     job_id=job_id,
+                    organization_id=organization_id,
+                    created_by_issuer=created_by_issuer,
+                    created_by_subject=created_by_subject,
                     idempotency_key=key_digest,
                     source_event_delivery_id=event_delivery_id,
                     request_digest=request_digest,
@@ -131,9 +191,15 @@ class SqlAlchemyDeliveryStore:
                 record = session.scalar(
                     select(DeliveryJobRecord).where(
                         or_(
-                            DeliveryJobRecord.idempotency_key == key_digest,
+                            and_(
+                                DeliveryJobRecord.organization_id
+                                == organization_id,
+                                DeliveryJobRecord.idempotency_key == key_digest,
+                            ),
                             and_(
                                 event_delivery_id is not None,
+                                DeliveryJobRecord.organization_id
+                                == organization_id,
                                 DeliveryJobRecord.source_event_delivery_id
                                 == event_delivery_id,
                             ),
@@ -158,9 +224,23 @@ class SqlAlchemyDeliveryStore:
                 )
             return _job_model(record), False
 
-    def get(self, job_id: uuid.UUID | str) -> DeliveryJob:
+    def get(
+        self,
+        job_id: uuid.UUID | str,
+        *,
+        organization_id: str | None = None,
+    ) -> DeliveryJob:
         with self._sessions() as session:
-            record = session.get(DeliveryJobRecord, str(job_id))
+            record = session.scalar(
+                select(DeliveryJobRecord).where(
+                    DeliveryJobRecord.job_id == str(job_id),
+                    *(
+                        [DeliveryJobRecord.organization_id == organization_id]
+                        if organization_id is not None
+                        else []
+                    ),
+                )
+            )
             if record is None:
                 raise DeliveryJobNotFound("Delivery job was not found.")
             return _job_model(record)
@@ -195,64 +275,89 @@ class SqlAlchemyDeliveryStore:
             ),
         )
         with self._sessions.begin() as session:
-            record = session.scalar(
+            candidates = session.scalars(
                 select(DeliveryJobRecord)
                 .where(claimable)
                 .order_by(
                     DeliveryJobRecord.available_at,
                     DeliveryJobRecord.created_at,
                 )
-                .limit(1)
+                .limit(100)
                 .with_for_update(skip_locked=True)
-            )
-            if record is None:
-                return None
-            if record.status == DeliveryStatus.CANCEL_REQUESTED.value:
-                self._mark_cancelled_after_lease_expiry(
+            ).all()
+            for record in candidates:
+                organization = session.scalar(
+                    select(PlatformOrganizationRecord)
+                    .where(
+                        PlatformOrganizationRecord.organization_id
+                        == record.organization_id,
+                    )
+                    .with_for_update()
+                )
+                if organization is None:
+                    continue
+                active_count = session.scalar(
+                    select(func.count(DeliveryJobRecord.job_id)).where(
+                        DeliveryJobRecord.organization_id
+                        == record.organization_id,
+                        DeliveryJobRecord.status.in_([
+                            DeliveryStatus.RUNNING.value,
+                            DeliveryStatus.CANCEL_REQUESTED.value,
+                        ]),
+                        DeliveryJobRecord.lease_expires_at >= now,
+                    )
+                ) or 0
+                if active_count >= organization.max_concurrent_jobs:
+                    continue
+                if record.status == DeliveryStatus.CANCEL_REQUESTED.value:
+                    self._mark_cancelled_after_lease_expiry(
+                        session,
+                        record,
+                        now,
+                    )
+                    continue
+                if (
+                    record.status == DeliveryStatus.RUNNING.value
+                    and record.attempts >= max_attempts
+                ):
+                    self._mark_lease_exhausted(session, record, now)
+                    continue
+                prior_status = record.status
+                result = session.execute(
+                    update(DeliveryJobRecord)
+                    .where(
+                        DeliveryJobRecord.job_id == record.job_id,
+                        DeliveryJobRecord.status == prior_status,
+                        claimable,
+                    )
+                    .values(
+                        status=DeliveryStatus.RUNNING.value,
+                        attempts=DeliveryJobRecord.attempts + 1,
+                        worker_id=worker_id,
+                        lease_expires_at=now + timedelta(
+                            seconds=lease_seconds
+                        ),
+                        updated_at=now,
+                    )
+                    .execution_options(synchronize_session=False)
+                )
+                if result.rowcount != 1:
+                    continue
+                record = session.get(DeliveryJobRecord, record.job_id)
+                if record is None:
+                    continue
+                session.refresh(record)
+                self._event(
                     session,
-                    record,
-                    now,
+                    record.job_id,
+                    "recovered" if prior_status == "running" else "started",
+                    {"attempt": record.attempts, "worker_id": worker_id},
                 )
-                return None
-            if (
-                record.status == DeliveryStatus.RUNNING.value
-                and record.attempts >= max_attempts
-            ):
-                self._mark_lease_exhausted(session, record, now)
-                return None
-            prior_status = record.status
-            result = session.execute(
-                update(DeliveryJobRecord)
-                .where(
-                    DeliveryJobRecord.job_id == record.job_id,
-                    DeliveryJobRecord.status == prior_status,
-                    claimable,
-                )
-                .values(
-                    status=DeliveryStatus.RUNNING.value,
-                    attempts=DeliveryJobRecord.attempts + 1,
-                    worker_id=worker_id,
-                    lease_expires_at=now + timedelta(seconds=lease_seconds),
-                    updated_at=now,
-                )
-                .execution_options(synchronize_session=False)
-            )
-            if result.rowcount != 1:
-                return None
-            record = session.get(DeliveryJobRecord, record.job_id)
-            if record is None:
-                return None
-            session.refresh(record)
-            self._event(
-                session,
-                record.job_id,
-                "recovered" if prior_status == "running" else "started",
-                {"attempt": record.attempts, "worker_id": worker_id},
-            )
-            return {
-                "job": _job_model(record),
-                "request": DeliveryRequest.model_validate(record.request),
-            }
+                return {
+                    "job": _job_model(record),
+                    "request": DeliveryRequest.model_validate(record.request),
+                }
+            return None
 
     def _mark_cancelled_after_lease_expiry(
         self,
@@ -418,11 +523,25 @@ class SqlAlchemyDeliveryStore:
             record = session.get(DeliveryJobRecord, job_id)
             return record is None or record.cancel_requested
 
-    def request_cancel(self, job_id: uuid.UUID | str) -> DeliveryJob:
+    def request_cancel(
+        self,
+        job_id: uuid.UUID | str,
+        *,
+        organization_id: str | None = None,
+    ) -> DeliveryJob:
         now = datetime.now(timezone.utc)
         identifier = str(job_id)
         with self._sessions.begin() as session:
-            record = session.get(DeliveryJobRecord, identifier)
+            record = session.scalar(
+                select(DeliveryJobRecord).where(
+                    DeliveryJobRecord.job_id == identifier,
+                    *(
+                        [DeliveryJobRecord.organization_id == organization_id]
+                        if organization_id is not None
+                        else []
+                    ),
+                )
+            )
             if record is None:
                 raise DeliveryJobNotFound("Delivery job was not found.")
             if record.status in {
@@ -481,7 +600,7 @@ class SqlAlchemyDeliveryStore:
                 ))
             record.updated_at = now
             self._event(session, identifier, event_type, {})
-        return self.get(identifier)
+        return self.get(identifier, organization_id=organization_id)
 
     def complete(
         self,
@@ -784,11 +903,27 @@ class SqlAlchemyDeliveryStore:
                 job.report = report
                 job.updated_at = now
 
-    def list_events(self, job_id: uuid.UUID | str) -> list[dict[str, Any]]:
+    def list_events(
+        self,
+        job_id: uuid.UUID | str,
+        *,
+        organization_id: str | None = None,
+    ) -> list[dict[str, Any]]:
         with self._sessions() as session:
             rows = session.scalars(
                 select(DeliveryJobEventRecord)
-                .where(DeliveryJobEventRecord.job_id == str(job_id))
+                .join(
+                    DeliveryJobRecord,
+                    DeliveryJobRecord.job_id == DeliveryJobEventRecord.job_id,
+                )
+                .where(
+                    DeliveryJobEventRecord.job_id == str(job_id),
+                    *(
+                        [DeliveryJobRecord.organization_id == organization_id]
+                        if organization_id is not None
+                        else []
+                    ),
+                )
                 .order_by(DeliveryJobEventRecord.event_id)
             ).all()
             return [
@@ -799,6 +934,55 @@ class SqlAlchemyDeliveryStore:
                 }
                 for row in rows
             ]
+
+    def operational_metrics(self) -> dict[str, int | float]:
+        now = datetime.now(timezone.utc)
+        with self._sessions() as session:
+            pending = session.scalar(
+                select(func.count(DeliveryJobRecord.job_id)).where(
+                    DeliveryJobRecord.status == DeliveryStatus.PENDING.value,
+                    DeliveryJobRecord.organization_id.is_not(None),
+                )
+            ) or 0
+            active = session.scalar(
+                select(func.count(DeliveryJobRecord.job_id)).where(
+                    DeliveryJobRecord.status.in_([
+                        DeliveryStatus.RUNNING.value,
+                        DeliveryStatus.CANCEL_REQUESTED.value,
+                    ]),
+                    DeliveryJobRecord.lease_expires_at >= now,
+                    DeliveryJobRecord.organization_id.is_not(None),
+                )
+            ) or 0
+            failed = session.scalar(
+                select(func.count(DeliveryJobRecord.job_id)).where(
+                    DeliveryJobRecord.status == DeliveryStatus.FAILED.value,
+                    DeliveryJobRecord.updated_at
+                    >= now - timedelta(hours=24),
+                    DeliveryJobRecord.organization_id.is_not(None),
+                )
+            ) or 0
+            oldest_pending = session.scalar(
+                select(func.min(DeliveryJobRecord.created_at)).where(
+                    DeliveryJobRecord.status == DeliveryStatus.PENDING.value,
+                    DeliveryJobRecord.organization_id.is_not(None),
+                )
+            )
+        if oldest_pending is None:
+            oldest_pending_seconds = 0.0
+        else:
+            if oldest_pending.tzinfo is None:
+                oldest_pending = oldest_pending.replace(tzinfo=timezone.utc)
+            oldest_pending_seconds = max(
+                0.0,
+                (now - oldest_pending).total_seconds(),
+            )
+        return {
+            "queue_depth": int(pending),
+            "active_leases": int(active),
+            "failures_24h": int(failed),
+            "oldest_pending_seconds": oldest_pending_seconds,
+        }
 
     @staticmethod
     def _event(

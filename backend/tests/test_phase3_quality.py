@@ -8,6 +8,7 @@ from pydantic import ValidationError
 
 from app.agents.code_quality import validator as quality_validator
 from app.api.v1 import quality as quality_api
+from app.modules.platform_auth.schemas import OrganizationContext, OrganizationRole
 from app.integrations.gemini.client import GeminiAPIError, GeminiClient
 from app.main import app
 from app.modules.code_quality.analyzer import analyze_code_quality
@@ -237,7 +238,8 @@ def test_quality_validator_rejects_stale_lines_and_mismatched_evidence():
 @pytest.mark.asyncio
 async def test_generic_gemini_structured_output_rejects_malformed_result():
     class MalformedModel:
-        async def ainvoke(self, prompt):
+        async def ainvoke(self, prompt, *, config=None):
+            del prompt, config
             return {"summary": "short"}
 
     class Model:
@@ -253,7 +255,8 @@ async def test_generic_gemini_structured_output_rejects_malformed_result():
 @pytest.mark.asyncio
 async def test_generic_gemini_client_preserves_review_draft_output():
     class ReviewModel:
-        async def ainvoke(self, prompt):
+        async def ainvoke(self, prompt, *, config=None):
+            del prompt, config
             return {
                 "summary": "No actionable defects were identified.",
                 "findings": [],
@@ -553,8 +556,14 @@ async def test_quality_api_is_authenticated_and_has_no_publish_action(monkeypatc
         quality_api,
         "settings",
         SimpleNamespace(
-            code_quality_api_token="quality-token",
             code_quality_enabled=True,
+        ),
+    )
+    monkeypatch.setattr(
+        quality_api,
+        "get_platform_store",
+        lambda: SimpleNamespace(
+            require_repository=lambda organization_id, repository: 2,
         ),
     )
     monkeypatch.setattr(
@@ -583,7 +592,13 @@ async def test_quality_api_is_authenticated_and_has_no_publish_action(monkeypatc
     )
     result = await quality_api.run_code_quality(
         payload,
-        x_quality_token="quality-token",
+        organization=OrganizationContext(
+            organization_id="00000000-0000-4000-8000-000000000001",
+            slug="test-org",
+            role=OrganizationRole.OPERATOR,
+            max_concurrent_jobs=2,
+            daily_job_limit=100,
+        ),
     )
     assert result == {
         "report": {"head_sha": "head"},

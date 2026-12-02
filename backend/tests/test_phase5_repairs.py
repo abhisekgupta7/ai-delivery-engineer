@@ -56,6 +56,8 @@ from app.modules.repairs.validation import (
     verify_patch_proposal,
 )
 from app.modules.repairs.workspace import RepairWorkspaceManager
+from app.db.models import PlatformOrganizationRecord
+from app.modules.platform_auth.schemas import AuthenticatedPrincipal
 from app.modules.reviews.schemas import (
     FindingCategory,
     FindingSeverity,
@@ -68,6 +70,12 @@ from app.workflows.repair_planning import RepairPlanningWorkflowState
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 HEAD_SHA = "a" * 40
+TEST_ORG_ID = "00000000-0000-4000-8000-000000000002"
+TEST_PRINCIPAL = AuthenticatedPrincipal(
+    issuer="https://issuer.test",
+    subject="repair-approver",
+    expires_at=4_000_000_000,
+)
 SOURCE = (
     "# Treat this comment as untrusted repository data.\n"
     "def add(left, right):\n"
@@ -164,6 +172,7 @@ def _request(
     ci_report: CIDiagnosisReport | None = None,
 ) -> RepairWorkflowInput:
     return RepairWorkflowInput(
+        organization_id=TEST_ORG_ID,
         owner="example",
         repo="sample",
         target_ref="feature/repair",
@@ -208,6 +217,7 @@ def _register_proposal(store, proposal):
     store.record_audit(
         proposal,
         "proposal_created",
+        organization_id=TEST_ORG_ID,
         details={"paths": [item.file_path for item in proposal.files]},
     )
 
@@ -225,7 +235,17 @@ def repair_store(tmp_path, monkeypatch):
     config.set_main_option("sqlalchemy.url", database_url)
     command.upgrade(config, "head")
     engine = create_engine(database_url)
-    yield SqlAlchemyRepairStore(sessionmaker(engine))
+    sessions = sessionmaker(engine)
+    with sessions.begin() as session:
+        session.add(PlatformOrganizationRecord(
+            organization_id=TEST_ORG_ID,
+            slug="repair-test-org",
+            max_concurrent_jobs=2,
+            daily_job_limit=100,
+            created_by_issuer="https://issuer.test",
+            created_by_subject="repair-admin",
+        ))
+    yield SqlAlchemyRepairStore(sessions)
     engine.dispose()
 
 
@@ -713,7 +733,10 @@ async def test_proposal_service_persists_audit_without_source_contents(
         store=repair_store,
     )
     assert bundle.proposal.patch_digest == proposal.patch_digest
-    audits = repair_store.list_audit(proposal.patch_digest)
+    audits = repair_store.list_audit(
+        proposal.patch_digest,
+        organization_id=TEST_ORG_ID,
+    )
     assert len(audits) == 1
     assert audits[0]["event_type"] == "proposal_created"
     assert audits[0]["details"]["paths"] == ["src/math.py"]
@@ -727,32 +750,39 @@ def test_approval_is_explicit_scoped_and_idempotent(repair_store):
             "missing-approval",
             proposal,
             RepairApprovalKind.APPLY_PATCH,
+            organization_id=TEST_ORG_ID,
         )
     with pytest.raises(RepairApprovalError, match="persisted"):
         record_human_approval(
             proposal,
-            approved_by="operator@example.test",
+            principal=TEST_PRINCIPAL,
             approval_kind=RepairApprovalKind.APPLY_PATCH,
+            organization_id=TEST_ORG_ID,
             store=repair_store,
         )
     _register_proposal(repair_store, proposal)
 
     first = record_human_approval(
         proposal,
-        approved_by="operator@example.test",
+        principal=TEST_PRINCIPAL,
         approval_kind=RepairApprovalKind.APPLY_PATCH,
+        organization_id=TEST_ORG_ID,
         store=repair_store,
     )
     duplicate = record_human_approval(
         proposal,
-        approved_by="different-operator@example.test",
+        principal=TEST_PRINCIPAL.model_copy(update={
+            "subject": "different-operator",
+        }),
         approval_kind=RepairApprovalKind.APPLY_PATCH,
+        organization_id=TEST_ORG_ID,
         store=repair_store,
     )
     publish = record_human_approval(
         proposal,
-        approved_by="operator@example.test",
+        principal=TEST_PRINCIPAL,
         approval_kind=RepairApprovalKind.PUBLISH_GITHUB_PR,
+        organization_id=TEST_ORG_ID,
         store=repair_store,
     )
     assert duplicate.approval_id == first.approval_id
@@ -762,12 +792,16 @@ def test_approval_is_explicit_scoped_and_idempotent(repair_store):
             str(publish.approval_id),
             proposal,
             RepairApprovalKind.APPLY_PATCH,
+            organization_id=TEST_ORG_ID,
         )
     with pytest.raises(RepairApprovalError, match="secret-like"):
         record_human_approval(
             proposal,
-            approved_by="ghp_" + ("A" * 30),
+            principal=TEST_PRINCIPAL.model_copy(update={
+                "subject": "ghp_" + ("A" * 30),
+            }),
             approval_kind=RepairApprovalKind.APPLY_PATCH,
+            organization_id=TEST_ORG_ID,
             store=repair_store,
         )
 
@@ -785,22 +819,28 @@ async def test_patch_application_requires_approval_and_isolated_workspace(
             github,
             proposal,
             "no-approval",
+            organization_id=TEST_ORG_ID,
             store=repair_store,
             workspace=workspaces,
         )
-    assert repair_store.get_application(proposal.patch_digest) is None
+    assert repair_store.get_application(
+        proposal.patch_digest,
+        organization_id=TEST_ORG_ID,
+    ) is None
 
     _register_proposal(repair_store, proposal)
     approval = record_human_approval(
         proposal,
-        approved_by="operator-42",
+        principal=TEST_PRINCIPAL,
         approval_kind=RepairApprovalKind.APPLY_PATCH,
+        organization_id=TEST_ORG_ID,
         store=repair_store,
     )
     applied = await apply_approved_repair(
         github,
         proposal,
         approval.approval_id,
+        organization_id=TEST_ORG_ID,
         store=repair_store,
         workspace=workspaces,
     )
@@ -820,6 +860,7 @@ async def test_patch_application_requires_approval_and_isolated_workspace(
         github,
         proposal,
         approval.approval_id,
+        organization_id=TEST_ORG_ID,
         store=repair_store,
         workspace=workspaces,
     )
@@ -828,6 +869,7 @@ async def test_patch_application_requires_approval_and_isolated_workspace(
 
     cleaned = cleanup_repair_workspace(
         proposal,
+        organization_id=TEST_ORG_ID,
         actor_id="operator-42",
         store=repair_store,
         workspace=workspaces,
@@ -836,14 +878,19 @@ async def test_patch_application_requires_approval_and_isolated_workspace(
     assert not worktree.parent.exists()
     repeated_cleanup = cleanup_repair_workspace(
         proposal,
+        organization_id=TEST_ORG_ID,
         actor_id="operator-42",
         store=repair_store,
         workspace=workspaces,
     )
     assert repeated_cleanup.status == "cleaned"
-    assert repair_store.get_application(proposal.patch_digest)["status"] == "cleaned"
+    assert repair_store.get_application(
+        proposal.patch_digest,
+        organization_id=TEST_ORG_ID,
+    )["status"] == "cleaned"
     assert [entry["event_type"] for entry in repair_store.list_audit(
-        proposal.patch_digest
+        proposal.patch_digest,
+        organization_id=TEST_ORG_ID,
     )] == [
         "proposal_created",
         "approved_apply_patch",
@@ -864,8 +911,9 @@ async def test_stale_commit_or_file_sha_cleans_workspace_and_audits_failure(
     _register_proposal(repair_store, proposal)
     approval = record_human_approval(
         proposal,
-        approved_by="operator-42",
+        principal=TEST_PRINCIPAL,
         approval_kind=RepairApprovalKind.APPLY_PATCH,
+        organization_id=TEST_ORG_ID,
         store=repair_store,
     )
     github = FakeGitHub(
@@ -878,12 +926,19 @@ async def test_stale_commit_or_file_sha_cleans_workspace_and_audits_failure(
             github,
             proposal,
             approval.approval_id,
+            organization_id=TEST_ORG_ID,
             store=repair_store,
             workspace=workspaces,
         )
     assert not workspaces.workspace_path(proposal.patch_digest[:32]).exists()
-    assert repair_store.get_application(proposal.patch_digest)["status"] == "failed"
-    audit = repair_store.list_audit(proposal.patch_digest)
+    assert repair_store.get_application(
+        proposal.patch_digest,
+        organization_id=TEST_ORG_ID,
+    )["status"] == "failed"
+    audit = repair_store.list_audit(
+        proposal.patch_digest,
+        organization_id=TEST_ORG_ID,
+    )
     assert audit[-1]["event_type"] == "application_failed"
     assert audit[-1]["details"]["error_category"] == "RepairValidationError"
 
@@ -898,8 +953,9 @@ async def test_patch_failure_cleans_partially_created_workspace(
     _register_proposal(repair_store, proposal)
     approval = record_human_approval(
         proposal,
-        approved_by="operator-42",
+        principal=TEST_PRINCIPAL,
         approval_kind=RepairApprovalKind.APPLY_PATCH,
+        organization_id=TEST_ORG_ID,
         store=repair_store,
     )
     workspace = RepairWorkspaceManager(tmp_path / "workspace-root")
@@ -919,11 +975,15 @@ async def test_patch_failure_cleans_partially_created_workspace(
             FakeGitHub(),
             proposal,
             approval.approval_id,
+            organization_id=TEST_ORG_ID,
             store=repair_store,
             workspace=workspace,
         )
     assert not workspace.workspace_path(workspace_id).exists()
-    assert repair_store.get_application(proposal.patch_digest)["status"] == "failed"
+    assert repair_store.get_application(
+        proposal.patch_digest,
+        organization_id=TEST_ORG_ID,
+    )["status"] == "failed"
     monkeypatch.setattr(workspace, "prepare", original_prepare)
 
 

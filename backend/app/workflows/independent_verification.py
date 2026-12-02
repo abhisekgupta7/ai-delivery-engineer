@@ -315,11 +315,16 @@ def build_independent_verification_graph(
         proposal = request.proposal
         context: dict[str, Any] | None = None
         try:
+            if request.organization_id is None:
+                raise ValueError(
+                    "Verification requires an authenticated organization."
+                )
             verify_patch_proposal(proposal)
             store.require_approval(
                 str(request.approval_id),
                 proposal,
                 RepairApprovalKind.APPLY_PATCH,
+                organization_id=request.organization_id,
             )
             context = await asyncio.wait_for(
                 materialize_verification_workspace(
@@ -517,7 +522,14 @@ def build_independent_verification_graph(
         report = _make_report(state.model_copy(update={
             "workspace_cleanup_failed": cleanup_failed,
         }))
-        saved = store.complete(report)
+        if state.request.organization_id is None:
+            raise ValueError(
+                "Verification requires an authenticated organization."
+            )
+        saved = store.complete(
+            report,
+            organization_id=state.request.organization_id,
+        )
         logger.info(
             "Independent verification completed",
             extra={
@@ -569,10 +581,15 @@ async def run_independent_verification_graph(
 ) -> IndependentVerificationState:
     validate_verification_settings()
     verify_patch_proposal(request.proposal)
+    if request.organization_id is None:
+        raise ValueError(
+            "Verification requires an authenticated organization."
+        )
     store.require_approval(
         str(request.approval_id),
         request.proposal,
         RepairApprovalKind.APPLY_PATCH,
+        organization_id=request.organization_id,
     )
     cached = store.begin(request)
     if cached is not None:

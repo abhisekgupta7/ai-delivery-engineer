@@ -10,6 +10,7 @@ import uuid
 from pathlib import Path
 
 from app.core.config import settings
+from app.core.metrics import increment, observe
 from app.modules.ci.redaction import redact_secrets, redact_and_truncate
 from app.modules.verification.schemas import (
     CheckCommand,
@@ -97,12 +98,37 @@ class DockerCheckRunner:
         *,
         timeout_seconds: int,
     ) -> CheckRunResult:
-        return await asyncio.to_thread(
+        result = await asyncio.to_thread(
             self._run_sync,
             check,
             workspace,
             timeout_seconds,
         )
+        increment(
+            "ade_verification_checks_total",
+            labels={
+                "status": result.status.value,
+                "category": check.category.value,
+            },
+        )
+        observe(
+            "ade_verification_check_duration_seconds",
+            result.duration_ms / 1000,
+            labels={"category": check.category.value},
+        )
+        if result.status in {
+            CheckExecutionStatus.FAILED,
+            CheckExecutionStatus.TIMED_OUT,
+            CheckExecutionStatus.UNAVAILABLE,
+        }:
+            increment(
+                "ade_container_failures_total",
+                labels={
+                    "status": result.status.value,
+                    "category": check.category.value,
+                },
+            )
+        return result
 
     def _run_sync(
         self,

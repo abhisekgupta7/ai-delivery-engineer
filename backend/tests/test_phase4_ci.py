@@ -333,7 +333,7 @@ def test_ci_webhook_rejects_invalid_hmac_before_processing(monkeypatch):
     )
 
 
-def test_failed_ci_webhook_runs_once_and_returns_diagnosis(monkeypatch):
+def test_failed_ci_webhook_durably_queues_once_without_running_ai(monkeypatch):
     monkeypatch.setattr(webhook, "WEBHOOK_SECRET", "webhook-secret")
     monkeypatch.setattr(
         webhook,
@@ -350,44 +350,47 @@ def test_failed_ci_webhook_runs_once_and_returns_diagnosis(monkeypatch):
         lambda: store,
     )
 
-    async def get_token(installation_id):
-        assert installation_id == 456
-        return {"token": "test-token"}
-
-    class FakeGitHub:
-        def __init__(self, access_token):
-            assert access_token == "test-token"
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, exc_type, exc_value, traceback):
-            return None
-
-    class FakeReport:
-        def model_dump(self, mode=None):
-            return {
-                "source_commit_sha": HEAD_SHA,
-                "findings": [],
-            }
-
     calls = 0
 
-    async def diagnose(github, event):
+    class FakePlatformStore:
+        def find_repository_by_github_id(self, repository_id):
+            assert repository_id == 123
+            return (
+                "00000000-0000-4000-8000-000000000001",
+                456,
+                "example/sample",
+            )
+
+    def create_job(
+        request,
+        *,
+        idempotency_key,
+        organization_id,
+        created_by_issuer,
+        created_by_subject,
+    ):
         nonlocal calls
         calls += 1
-        assert event.head_sha == HEAD_SHA
-        return FakeReport()
+        assert request.source_commit_sha == HEAD_SHA
+        assert request.ci_event.delivery_id == "delivery-fail"
+        assert organization_id == "00000000-0000-4000-8000-000000000001"
+        assert idempotency_key == "delivery-fail"
+        assert created_by_issuer == "github-webhook"
+        assert created_by_subject == "456"
+        return object(), False
 
-    monkeypatch.setattr(webhook, "get_installation_access_token", get_token)
-    monkeypatch.setattr(webhook, "GitHubClient", FakeGitHub)
-    monkeypatch.setattr(webhook, "diagnose_ci_event", diagnose)
+    monkeypatch.setattr(
+        webhook,
+        "get_platform_store",
+        lambda: FakePlatformStore(),
+    )
+    monkeypatch.setattr(webhook, "create_delivery_job", create_job)
     client = TestClient(app)
     payload = _payload("workflow_run")
     first = _post_webhook(client, "workflow_run", payload, "delivery-fail")
     second = _post_webhook(client, "workflow_run", payload, "delivery-fail")
     assert first.status_code == 200
-    assert first.json()["diagnosis"]["source_commit_sha"] == HEAD_SHA
+    assert first.json()["status"] == "queued"
     assert second.json()["status"] == "duplicate"
     assert calls == 1
 

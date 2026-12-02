@@ -112,6 +112,7 @@ class RepairApprovalKind(str, Enum):
 class RepairWorkflowInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    organization_id: str | None = Field(default=None, max_length=36)
     owner: str = Field(min_length=1, max_length=100)
     repo: str = Field(min_length=1, max_length=100)
     target_ref: str = Field(min_length=1, max_length=255)

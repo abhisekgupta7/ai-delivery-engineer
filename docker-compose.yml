@@ -1,18 +1,97 @@
 services:
-  frontend:
-    build:
-      context: ./frontend
-      dockerfile: Dockerfile
-    ports:
-      - "3000:3000"
+  postgres:
+    image: postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
     environment:
-      NEXT_PUBLIC_API_URL: http://localhost:8000
-    depends_on:
-      - backend
+      POSTGRES_DB: ai_delivery_engineer
+      POSTGRES_USER: ade
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+      PGDATA: /var/lib/postgresql/data/pgdata
+    secrets:
+      - postgres_password
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ade -d ai_delivery_engineer"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    restart: unless-stopped
 
   backend:
     build:
       context: ./backend
       dockerfile: Dockerfile
+    depends_on:
+      postgres:
+        condition: service_healthy
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
+    environment:
+      REPOSITORY_INTELLIGENCE_DATABASE_URL: postgresql+psycopg://ade@postgres:5432/ai_delivery_engineer
+      PGPASSFILE: /run/secrets/postgres_pgpass
+      GITHUB_APP_ID: ${GITHUB_APP_ID:?Set GITHUB_APP_ID}
+      GITHUB_PRIVATE_KEY_PATH: /run/secrets/github_app_private_key
+      GITHUB_WEBHOOK_SECRET: ${GITHUB_WEBHOOK_SECRET:?Set GITHUB_WEBHOOK_SECRET}
+      OIDC_ISSUER: ${OIDC_ISSUER:?Set OIDC_ISSUER}
+      OIDC_AUDIENCE: ${OIDC_AUDIENCE:?Set OIDC_AUDIENCE}
+      OIDC_JWKS_URL: ${OIDC_JWKS_URL:?Set OIDC_JWKS_URL}
+      PLATFORM_BOOTSTRAP_ISSUER: ${PLATFORM_BOOTSTRAP_ISSUER:?Set PLATFORM_BOOTSTRAP_ISSUER}
+      PLATFORM_BOOTSTRAP_SUBJECT: ${PLATFORM_BOOTSTRAP_SUBJECT:?Set PLATFORM_BOOTSTRAP_SUBJECT}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:?Set GEMINI_API_KEY}
+      VERIFICATION_PYTHON_IMAGE: ${VERIFICATION_PYTHON_IMAGE:?Set a digest-pinned Python image}
+      VERIFICATION_NODE_IMAGE: ${VERIFICATION_NODE_IMAGE:?Set a digest-pinned Node image}
+      AI_DELIVERY_WORKER_ENABLED: "true"
+      AI_DELIVERY_MAX_CONCURRENCY: ${AI_DELIVERY_MAX_CONCURRENCY:-2}
+      AI_DELIVERY_MAX_ATTEMPTS: ${AI_DELIVERY_MAX_ATTEMPTS:-3}
+      AI_DELIVERY_JOB_TIMEOUT_SECONDS: ${AI_DELIVERY_JOB_TIMEOUT_SECONDS:-3600}
+      AI_DELIVERY_JOB_LEASE_SECONDS: ${AI_DELIVERY_JOB_LEASE_SECONDS:-3900}
+      REPAIR_WORKSPACE_ROOT: /tmp/repairs
+      VERIFICATION_WORKSPACE_ROOT: /tmp/verification
+    secrets:
+      - github_app_private_key
+      - postgres_pgpass
+    read_only: true
+    tmpfs:
+      - /tmp:rw,nosuid,size=1g
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 256
+    mem_limit: 2g
+    cpus: 2.0
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/ready', timeout=2)"
+      interval: 15s
+      timeout: 3s
+      retries: 5
+      start_period: 30s
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    ports:
+      - "127.0.0.1:3000:3000"
+    environment:
+      NEXT_PUBLIC_API_URL: http://localhost:8000
+    depends_on:
+      backend:
+        condition: service_healthy
+    restart: unless-stopped
+
+secrets:
+  github_app_private_key:
+    file: ${GITHUB_PRIVATE_KEY_FILE:?Set GITHUB_PRIVATE_KEY_FILE}
+  postgres_password:
+    file: ${POSTGRES_PASSWORD_FILE:?Set POSTGRES_PASSWORD_FILE}
+  postgres_pgpass:
+    file: ${POSTGRES_PGPASS_FILE:?Set POSTGRES_PGPASS_FILE}
+
+volumes:
+  postgres_data:

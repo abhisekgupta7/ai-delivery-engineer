@@ -14,6 +14,7 @@ from app.modules.repairs.schemas import (
     RepairProposalBundle,
     RepairWorkflowInput,
 )
+from app.modules.platform_auth.schemas import AuthenticatedPrincipal
 from app.modules.repairs.store import (
     RepairApplicationInProgress,
     RepairApprovalError,
@@ -44,6 +45,10 @@ async def create_repair_proposal(
     store: SqlAlchemyRepairStore | None = None,
 ) -> RepairProposalBundle:
     active_store = store or get_repair_store()
+    if request.organization_id is None:
+        raise RepairOperationError(
+            "Repair planning requires an authenticated organization."
+        )
     state = await run_repair_planning_graph(github, request)
     if (
         state.status != WorkflowStatus.COMPLETED
@@ -66,6 +71,7 @@ async def create_repair_proposal(
     active_store.record_audit(
         state.proposal,
         "proposal_created",
+        organization_id=request.organization_id,
         details={
             "paths": [item.file_path for item in state.proposal.files],
             "repository_intelligence_strategy": (
@@ -94,8 +100,9 @@ async def create_repair_proposal(
 def record_human_approval(
     proposal: PatchProposal,
     *,
-    approved_by: str,
+    principal: AuthenticatedPrincipal,
     approval_kind: RepairApprovalKind,
+    organization_id: str,
     store: SqlAlchemyRepairStore | None = None,
 ) -> RepairApproval:
     verify_patch_proposal(proposal)
@@ -103,8 +110,11 @@ def record_human_approval(
     try:
         approval = active_store.record_approval(
             proposal,
-            approved_by,
+            principal.subject,
             approval_kind,
+            organization_id=organization_id,
+            approved_by_issuer=principal.issuer,
+            approved_by_subject=principal.subject,
         )
     except RepairApprovalError:
         raise
@@ -141,6 +151,7 @@ async def apply_approved_repair(
     proposal: PatchProposal,
     approval_id: str | uuid.UUID,
     *,
+    organization_id: str,
     store: SqlAlchemyRepairStore | None = None,
     workspace: RepairWorkspaceManager | None = None,
 ) -> RepairApplicationResult:
@@ -152,6 +163,7 @@ async def apply_approved_repair(
             str(approval_id),
             proposal,
             RepairApprovalKind.APPLY_PATCH,
+            organization_id=organization_id,
         )
     except RepairApprovalError:
         raise
@@ -162,6 +174,7 @@ async def apply_approved_repair(
             proposal,
             workspace_id,
             lease_seconds=settings.repair_application_lease_seconds,
+            organization_id=organization_id,
         )
     except RepairApplicationInProgress:
         raise
@@ -235,6 +248,7 @@ async def apply_approved_repair(
             status="applied",
             workspace_id=workspace_id,
             event_type="patch_applied_to_workspace",
+            organization_id=organization_id,
             details={"paths": [item.file_path for item in proposal.files]},
         )
         logger.info(
@@ -270,6 +284,7 @@ async def apply_approved_repair(
                 if cleanup_error is not None
                 else "application_failed"
             ),
+            organization_id=organization_id,
             details={
                 "error_category": exc.__class__.__name__,
                 "cleanup_error_category": (
@@ -300,6 +315,7 @@ async def apply_approved_repair(
 def cleanup_repair_workspace(
     proposal: PatchProposal,
     *,
+    organization_id: str,
     actor_id: str | None = None,
     store: SqlAlchemyRepairStore | None = None,
     workspace: RepairWorkspaceManager | None = None,
@@ -307,7 +323,10 @@ def cleanup_repair_workspace(
     verify_patch_proposal(proposal)
     active_store = store or get_repair_store()
     manager = workspace or RepairWorkspaceManager()
-    application = active_store.get_application(proposal.patch_digest)
+    application = active_store.get_application(
+        proposal.patch_digest,
+        organization_id=organization_id,
+    )
     if application is None:
         raise RepairOperationError("No repair application was recorded.")
     if application["status"] == "cleaned":
@@ -326,12 +345,14 @@ def cleanup_repair_workspace(
         active_store.mark_cleaned(
             proposal,
             application["workspace_id"],
+            organization_id=organization_id,
             actor_id=actor_id,
         )
     except Exception as exc:
         active_store.record_audit(
             proposal,
             "workspace_cleanup_failed",
+            organization_id=organization_id,
             details={"error_category": exc.__class__.__name__},
         )
         logger.error(

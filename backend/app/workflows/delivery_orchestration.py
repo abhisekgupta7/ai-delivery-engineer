@@ -80,6 +80,7 @@ class DeliverySpecialists(Protocol):
         proposal: PatchProposal,
         approval_id: str,
         store: SqlAlchemyRepairStore | None,
+        organization_id: str,
     ) -> RepairApplicationResult: ...
 
     async def verify(
@@ -152,6 +153,7 @@ class DefaultDeliverySpecialists:
             github,
             proposal,
             approval_id,
+            organization_id=organization_id,
             store=store,
         )
 
@@ -424,6 +426,7 @@ def build_delivery_orchestration_graph(
             return {"outcomes": outcomes}
         try:
             repair_input = RepairWorkflowInput(
+                organization_id=state.request.organization_id,
                 owner=state.request.owner,
                 repo=state.request.repo,
                 target_ref=state.request.target_ref,
@@ -494,6 +497,13 @@ def build_delivery_orchestration_graph(
                 message="Persisted APPLY_PATCH approval is required.",
             )
             return {"outcomes": outcomes}
+        if request.organization_id is None:
+            outcomes["patch_application"] = SpecialistOutcome(
+                status=SpecialistStatus.FAILED,
+                error_category="tenant_context_missing",
+                message="Authenticated organization context is required.",
+            )
+            return {"outcomes": outcomes}
         try:
             result, duration = await _run_timed(
                 lambda: services.apply_patch(
@@ -501,6 +511,7 @@ def build_delivery_orchestration_graph(
                     proposal,
                     str(approval_id),
                     repair_store,
+                    request.organization_id,
                 )
             )
             if result.proposal_digest != proposal.patch_digest:
@@ -559,6 +570,7 @@ def build_delivery_orchestration_graph(
                     proposal=request.approved_proposal,
                     approval_id=request.apply_approval_id,
                     ci_report=state.ci_report,
+                    organization_id=request.organization_id,
                 )
         if verification_request is None:
             return {"outcomes": _record_skip(outcomes, "verification")}
@@ -578,7 +590,9 @@ def build_delivery_orchestration_graph(
             report, duration = await _run_timed(
                 lambda: services.verify(
                     github,
-                    verification_request,
+                    verification_request.model_copy(update={
+                        "organization_id": request.organization_id,
+                    }),
                     verification_store,
                 ),
                 timeout=max(
@@ -844,8 +858,13 @@ async def invoke_or_resume_delivery_graph(
     graph: Any,
     request: DeliveryRequest,
 ) -> DeliveryOrchestrationState:
+    thread_id = (
+        f"{request.organization_id}:{request.delivery_id}"
+        if request.organization_id is not None
+        else str(request.delivery_id)
+    )
     config = {
-        "configurable": {"thread_id": str(request.delivery_id)},
+        "configurable": {"thread_id": thread_id},
         "recursion_limit": 30,
     }
     snapshot = await graph.aget_state(config)

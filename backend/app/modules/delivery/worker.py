@@ -2,6 +2,7 @@ import asyncio
 import logging
 import os
 import socket
+import time
 import uuid
 from datetime import datetime, timezone
 from typing import Awaitable, Callable
@@ -13,6 +14,7 @@ from app.core.config import (
     settings,
     validate_delivery_settings,
 )
+from app.core.metrics import increment, observe, set_gauge
 from app.integrations.github.auth import get_installation_access_token
 from app.integrations.github.client import GitHubClient
 from app.modules.delivery.notifications import (
@@ -30,6 +32,7 @@ from app.modules.delivery.store import (
     SqlAlchemyDeliveryStore,
     get_delivery_store,
 )
+from app.modules.platform_auth.usage import model_usage_organization
 from app.workflows.delivery_orchestration import (
     DeliveryOrchestrationState,
     DeliverySpecialists,
@@ -179,35 +182,44 @@ class DeliveryWorker:
                     )
         finally:
             self._active.difference_update(tasks)
+        increment("ade_delivery_jobs_claimed_total", len(claimed))
         await self.dispatch_notifications()
         return len(claimed)
 
     async def run_forever(self) -> None:
         self._stop.clear()
-        while not self._stop.is_set():
-            try:
-                claimed = await self.run_once()
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                logger.error(
-                    "Delivery worker polling failed",
-                    extra={"error_category": exc.__class__.__name__},
-                )
-                claimed = 0
-            if claimed == 0:
+        set_gauge("ade_delivery_worker_up", 1)
+        try:
+            while not self._stop.is_set():
                 try:
-                    await asyncio.wait_for(
-                        self._stop.wait(),
-                        timeout=self.poll_interval_seconds,
+                    claimed = await self.run_once()
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    increment(
+                        "ade_delivery_worker_poll_errors_total",
+                        labels={"category": exc.__class__.__name__},
                     )
-                except asyncio.TimeoutError:
-                    continue
-        active = list(self._active)
-        for task in active:
-            task.cancel()
-        if active:
-            await asyncio.gather(*active, return_exceptions=True)
+                    logger.error(
+                        "Delivery worker polling failed",
+                        extra={"error_category": exc.__class__.__name__},
+                    )
+                    claimed = 0
+                if claimed == 0:
+                    try:
+                        await asyncio.wait_for(
+                            self._stop.wait(),
+                            timeout=self.poll_interval_seconds,
+                        )
+                    except asyncio.TimeoutError:
+                        continue
+            active = list(self._active)
+            for task in active:
+                task.cancel()
+            if active:
+                await asyncio.gather(*active, return_exceptions=True)
+        finally:
+            set_gauge("ade_delivery_worker_up", 0)
 
     async def stop(self) -> None:
         self._stop.set()
@@ -244,6 +256,10 @@ class DeliveryWorker:
                 )
                 sent += 1
             except Exception as exc:
+                increment(
+                    "ade_delivery_job_errors_total",
+                    labels={"category": exc.__class__.__name__},
+                )
                 await asyncio.to_thread(
                     self.store.finish_notification,
                     notification_id,
@@ -268,7 +284,12 @@ class DeliveryWorker:
     ) -> None:
         job = claimed["job"]
         request = claimed["request"]
-        task = asyncio.create_task(self._invoke(request))
+        started = time.perf_counter()
+        if request.organization_id is None:
+            task = asyncio.create_task(self._invoke(request))
+        else:
+            with model_usage_organization(request.organization_id):
+                task = asyncio.create_task(self._invoke(request))
         deadline = asyncio.get_running_loop().time() + (
             self.job_timeout_seconds
         )
@@ -328,6 +349,10 @@ class DeliveryWorker:
                 state.report,
                 worker_id=worker_id,
             )
+            increment(
+                "ade_delivery_jobs_completed_total",
+                labels={"status": state.report.status.value},
+            )
             logger.info(
                 "Delivery job finished",
                 extra={
@@ -361,6 +386,10 @@ class DeliveryWorker:
                 },
             )
         finally:
+            observe(
+                "ade_delivery_job_execution_seconds",
+                time.perf_counter() - started,
+            )
             released = await asyncio.to_thread(
                 self.store.release_worker_slot,
                 slot_id,

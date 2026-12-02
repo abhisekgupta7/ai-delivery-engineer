@@ -15,6 +15,7 @@ from pydantic import ValidationError
 from sqlalchemy import create_engine, inspect
 from sqlalchemy.orm import sessionmaker
 
+from app.db.models import PlatformOrganizationRecord
 from app.modules.ci.schemas import (
     CIDiagnosisFinding,
     CIDiagnosisReport,
@@ -56,6 +57,7 @@ from app.workflows import independent_verification
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 COMMIT = "a" * 40
+TEST_ORG_ID = "00000000-0000-4000-8000-000000000003"
 SOURCE = (
     "# original source\n"
     "def add(left, right):\n"
@@ -165,6 +167,15 @@ def verification_stores(tmp_path, monkeypatch):
     command.upgrade(config, "head")
     engine = create_engine(database_url)
     sessions = sessionmaker(engine)
+    with sessions.begin() as session:
+        session.add(PlatformOrganizationRecord(
+            organization_id=TEST_ORG_ID,
+            slug="verification-test-org",
+            max_concurrent_jobs=2,
+            daily_job_limit=100,
+            created_by_issuer="https://issuer.test",
+            created_by_subject="verification-admin",
+        ))
     yield (
         SqlAlchemyRepairStore(sessions),
         SqlAlchemyVerificationStore(sessions),
@@ -286,6 +297,7 @@ def _request(
 ):
     return VerificationRequest(
         verification_id=verification_id or uuid4(),
+        organization_id=TEST_ORG_ID,
         proposal=proposal,
         approval_id=approval.approval_id,
         ci_report=ci_report,
@@ -297,12 +309,16 @@ def _authorize_proposal(repair_store, proposal):
     repair_store.record_audit(
         proposal,
         "proposal_created",
+        organization_id=TEST_ORG_ID,
         details={"paths": ["src/math.py"]},
     )
     return repair_store.record_approval(
         proposal,
         "human-operator-1",
         RepairApprovalKind.APPLY_PATCH,
+        organization_id=TEST_ORG_ID,
+        approved_by_issuer="https://issuer.test",
+        approved_by_subject="human-operator-1",
     )
 
 
@@ -345,7 +361,10 @@ async def test_verification_runs_baseline_and_patched_with_approval(
     assert {side for _, side, _ in runner.calls} == {"baseline", "patched"}
     assert report.checks[0].baseline.tool_version == "pytest 8.3.5"
     assert report.source_tree_sha256
-    assert verification_store.get(report.verification_id) == report
+    assert verification_store.get(
+        report.verification_id,
+        organization_id=TEST_ORG_ID,
+    ) == report
     assert "verification_runs" in inspect(engine).get_table_names()
 
 
@@ -818,6 +837,7 @@ async def test_verification_requires_exact_persisted_apply_approval(
     _, verification_store, _ = verification_stores
     proposal = _make_proposal()
     request = VerificationRequest(
+        organization_id=TEST_ORG_ID,
         proposal=proposal,
         approval_id=uuid4(),
     )

@@ -22,6 +22,19 @@ def _float_env(name: str, default: float) -> float:
         raise ValueError(f"{name} must be a number.") from exc
 
 
+def _optional_float_env(name: str) -> float | None:
+    value = os.getenv(name)
+    if value is None or not value.strip():
+        return None
+    try:
+        parsed = float(value)
+    except ValueError as exc:
+        raise ValueError(f"{name} must be a number.") from exc
+    if parsed < 0:
+        raise ValueError(f"{name} must be non-negative.")
+    return parsed
+
+
 @dataclass(frozen=True)
 class Settings:
     gemini_api_key: str | None = os.getenv("GEMINI_API_KEY")
@@ -29,16 +42,18 @@ class Settings:
         "GEMINI_MODEL",
         "gemini-3.8-flash",
     )
+    gemini_input_cost_per_million: float | None = _optional_float_env(
+        "GEMINI_INPUT_COST_PER_MILLION"
+    )
+    gemini_output_cost_per_million: float | None = _optional_float_env(
+        "GEMINI_OUTPUT_COST_PER_MILLION"
+    )
 
     review_enabled: bool = (
         os.getenv("AI_REVIEW_ENABLED", "true").lower() == "true"
     )
-    review_api_token: str | None = os.getenv("AI_REVIEW_API_TOKEN")
     code_quality_enabled: bool = (
         os.getenv("AI_CODE_QUALITY_ENABLED", "true").lower() == "true"
-    )
-    code_quality_api_token: str | None = os.getenv(
-        "AI_CODE_QUALITY_API_TOKEN"
     )
     code_quality_max_findings: int = _int_env(
         "AI_CODE_QUALITY_MAX_FINDINGS",
@@ -133,7 +148,6 @@ class Settings:
             "ai-delivery-engineer-verification",
         ),
     )
-    delivery_api_token: str | None = os.getenv("AI_DELIVERY_API_TOKEN")
     delivery_worker_enabled: bool = (
         os.getenv(
             "AI_DELIVERY_WORKER_ENABLED",

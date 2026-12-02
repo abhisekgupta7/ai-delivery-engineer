@@ -46,6 +46,7 @@ class SqlAlchemyRepairStore:
         *,
         actor_id: str | None = None,
         workspace_id: str | None = None,
+        organization_id: str | None = None,
         details: dict[str, Any] | None = None,
     ) -> None:
         audit_details = details or {}
@@ -55,6 +56,7 @@ class SqlAlchemyRepairStore:
         ):
             raise ValueError("Repair audit details contain secret-like data.")
         session.add(RepairAuditRecord(
+            organization_id=organization_id,
             proposal_digest=proposal.patch_digest,
             repository_identity=self._repository_identity(proposal),
             base_commit_sha=proposal.base_commit_sha,
@@ -69,6 +71,7 @@ class SqlAlchemyRepairStore:
         proposal: PatchProposal,
         event_type: str,
         *,
+        organization_id: str,
         details: dict[str, Any] | None = None,
     ) -> None:
         verify_patch_proposal(proposal)
@@ -82,6 +85,7 @@ class SqlAlchemyRepairStore:
                 session,
                 proposal,
                 event_type,
+                organization_id=organization_id,
                 details=details,
             )
 
@@ -90,12 +94,24 @@ class SqlAlchemyRepairStore:
         proposal: PatchProposal,
         approved_by: str,
         approval_kind: RepairApprovalKind,
+        *,
+        organization_id: str,
+        approved_by_issuer: str,
+        approved_by_subject: str,
     ) -> RepairApproval:
         verify_patch_proposal(proposal)
+        issuer = approved_by_issuer.strip()
+        subject = approved_by_subject.strip()
         actor = approved_by.strip()
-        if not actor or len(actor) > 255:
+        if (
+            not issuer
+            or len(issuer) > 255
+            or not subject
+            or len(subject) > 255
+            or actor != subject
+        ):
             raise RepairApprovalError("An approving human identity is required.")
-        if redact_secrets(actor) != actor:
+        if redact_secrets(issuer) != issuer or redact_secrets(subject) != subject:
             raise RepairApprovalError(
                 "Approver identity contains secret-like data."
             )
@@ -109,6 +125,7 @@ class SqlAlchemyRepairStore:
         try:
             with self._sessions.begin() as session:
                 created = session.scalar(select(RepairAuditRecord).where(
+                    RepairAuditRecord.organization_id == organization_id,
                     RepairAuditRecord.proposal_digest
                     == proposal.patch_digest,
                     RepairAuditRecord.event_type == "proposal_created",
@@ -118,6 +135,7 @@ class SqlAlchemyRepairStore:
                         "Only a persisted repair proposal can be approved."
                     )
                 existing = session.scalar(select(RepairApprovalRecord).where(
+                    RepairApprovalRecord.organization_id == organization_id,
                     RepairApprovalRecord.proposal_digest
                     == proposal.patch_digest,
                     RepairApprovalRecord.approval_kind
@@ -127,11 +145,14 @@ class SqlAlchemyRepairStore:
                     return self._approval_schema(existing)
                 record = RepairApprovalRecord(
                     approval_id=str(uuid.uuid4()),
+                    organization_id=organization_id,
                     proposal_digest=proposal.patch_digest,
                     approval_kind=approval_kind.value,
                     repository_identity=identity,
                     base_commit_sha=proposal.base_commit_sha,
                     approved_by=actor,
+                    approved_by_issuer=issuer,
+                    approved_by_subject=subject,
                 )
                 session.add(record)
                 session.flush()
@@ -139,6 +160,7 @@ class SqlAlchemyRepairStore:
                     session,
                     proposal,
                     f"approved_{approval_kind.value}",
+                    organization_id=organization_id,
                     actor_id=actor,
                     details={"approval_id": record.approval_id},
                 )
@@ -146,6 +168,7 @@ class SqlAlchemyRepairStore:
         except IntegrityError:
             with self._sessions() as session:
                 existing = session.scalar(select(RepairApprovalRecord).where(
+                    RepairApprovalRecord.organization_id == organization_id,
                     RepairApprovalRecord.proposal_digest
                     == proposal.patch_digest,
                     RepairApprovalRecord.approval_kind
@@ -173,10 +196,15 @@ class SqlAlchemyRepairStore:
         approval_id: str,
         proposal: PatchProposal,
         approval_kind: RepairApprovalKind,
+        *,
+        organization_id: str,
     ) -> RepairApproval:
         verify_patch_proposal(proposal)
         with self._sessions() as session:
-            record = session.get(RepairApprovalRecord, approval_id)
+            record = session.scalar(select(RepairApprovalRecord).where(
+                RepairApprovalRecord.approval_id == approval_id,
+                RepairApprovalRecord.organization_id == organization_id,
+            ))
         if (
             record is None
             or record.proposal_digest != proposal.patch_digest
@@ -195,6 +223,7 @@ class SqlAlchemyRepairStore:
         workspace_id: str,
         *,
         lease_seconds: int,
+        organization_id: str,
     ) -> dict[str, Any]:
         verify_patch_proposal(proposal)
         now = datetime.now(timezone.utc)
@@ -208,6 +237,7 @@ class SqlAlchemyRepairStore:
                 if record is None:
                     record = RepairApplicationRecord(
                         proposal_digest=proposal.patch_digest,
+                        organization_id=organization_id,
                         status="applying",
                         workspace_id=workspace_id,
                         attempts=1,
@@ -220,10 +250,15 @@ class SqlAlchemyRepairStore:
                         session,
                         proposal,
                         "application_started",
+                        organization_id=organization_id,
                         workspace_id=workspace_id,
                     )
                     return {"status": "started", "workspace_id": workspace_id}
 
+                if record.organization_id != organization_id:
+                    raise RepairApprovalError(
+                        "Repair application belongs to another organization."
+                    )
                 if record.status in {"applied", "cleaned"}:
                     return {
                         "status": record.status,
@@ -248,6 +283,7 @@ class SqlAlchemyRepairStore:
                     session,
                     proposal,
                     "application_reclaimed",
+                    organization_id=organization_id,
                     workspace_id=workspace_id,
                 )
                 return {"status": "started", "workspace_id": workspace_id}
@@ -256,6 +292,7 @@ class SqlAlchemyRepairStore:
                 proposal,
                 workspace_id,
                 lease_seconds=lease_seconds,
+                organization_id=organization_id,
             )
 
     def finish_application(
@@ -266,6 +303,7 @@ class SqlAlchemyRepairStore:
         workspace_id: str,
         event_type: str,
         details: dict[str, Any] | None = None,
+        organization_id: str,
     ) -> None:
         if status not in {
             "applied",
@@ -283,6 +321,10 @@ class SqlAlchemyRepairStore:
                 raise RuntimeError(
                     "Repair application is not in an applying state."
                 )
+            if record.organization_id != organization_id:
+                raise RepairApprovalError(
+                    "Repair application belongs to another organization."
+                )
             record.status = status
             record.workspace_id = workspace_id
             record.updated_at = datetime.now(timezone.utc)
@@ -290,14 +332,20 @@ class SqlAlchemyRepairStore:
                 session,
                 proposal,
                 event_type,
+                organization_id=organization_id,
                 workspace_id=workspace_id,
                 details=details,
             )
 
-    def get_application(self, proposal_digest: str) -> dict[str, Any] | None:
+    def get_application(
+        self,
+        proposal_digest: str,
+        *,
+        organization_id: str,
+    ) -> dict[str, Any] | None:
         with self._sessions() as session:
             record = session.get(RepairApplicationRecord, proposal_digest)
-            if record is None:
+            if record is None or record.organization_id != organization_id:
                 return None
             return {
                 "status": record.status,
@@ -310,6 +358,7 @@ class SqlAlchemyRepairStore:
         proposal: PatchProposal,
         workspace_id: str,
         *,
+        organization_id: str,
         actor_id: str | None = None,
     ) -> None:
         verify_patch_proposal(proposal)
@@ -326,6 +375,10 @@ class SqlAlchemyRepairStore:
             )
             if record is None:
                 raise RuntimeError("Repair application does not exist.")
+            if record.organization_id != organization_id:
+                raise RepairApprovalError(
+                    "Repair application belongs to another organization."
+                )
             if record.status == "cleaned":
                 return
             if record.status != "applied":
@@ -338,16 +391,23 @@ class SqlAlchemyRepairStore:
                 session,
                 proposal,
                 "workspace_cleaned",
+                organization_id=organization_id,
                 actor_id=actor_id,
                 workspace_id=workspace_id,
             )
 
-    def list_audit(self, proposal_digest: str) -> list[dict[str, Any]]:
+    def list_audit(
+        self,
+        proposal_digest: str,
+        *,
+        organization_id: str,
+    ) -> list[dict[str, Any]]:
         with self._sessions() as session:
             records = session.scalars(
                 select(RepairAuditRecord)
                 .where(
-                    RepairAuditRecord.proposal_digest == proposal_digest
+                    RepairAuditRecord.proposal_digest == proposal_digest,
+                    RepairAuditRecord.organization_id == organization_id,
                 )
                 .order_by(RepairAuditRecord.audit_id)
             ).all()

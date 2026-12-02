@@ -66,6 +66,7 @@ class DeliveryRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     delivery_id: UUID = Field(default_factory=uuid4)
+    organization_id: str | None = Field(default=None, max_length=36)
     owner: str = Field(min_length=1, max_length=100)
     repo: str = Field(min_length=1, max_length=100)
     installation_id: int = Field(gt=0)

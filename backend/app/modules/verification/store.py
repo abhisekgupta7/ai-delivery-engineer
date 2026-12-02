@@ -65,6 +65,10 @@ class SqlAlchemyVerificationStore:
         self,
         request: VerificationRequest,
     ) -> VerificationReport | None:
+        if request.organization_id is None:
+            raise VerificationApprovalError(
+                "Verification requires an authenticated organization."
+            )
         request_digest = self.request_digest(request)
         verification_id = str(request.verification_id)
         try:
@@ -75,6 +79,7 @@ class SqlAlchemyVerificationStore:
                         record,
                         request_digest,
                         request.proposal.patch_digest,
+                        request.organization_id,
                     )
                     if record.report is not None:
                         return VerificationReport.model_validate(
@@ -85,6 +90,7 @@ class SqlAlchemyVerificationStore:
                     )
                 session.add(VerificationRunRecord(
                     verification_id=verification_id,
+                    organization_id=request.organization_id,
                     request_digest=request_digest,
                     proposal_digest=request.proposal.patch_digest,
                     status=VerificationStatus.RUNNING.value,
@@ -104,6 +110,7 @@ class SqlAlchemyVerificationStore:
                     record,
                     request_digest,
                     request.proposal.patch_digest,
+                    request.organization_id,
                 )
                 if record.report is not None:
                     return VerificationReport.model_validate(record.report)
@@ -117,6 +124,8 @@ class SqlAlchemyVerificationStore:
         approval_id: str,
         proposal: PatchProposal,
         approval_kind: RepairApprovalKind,
+        *,
+        organization_id: str,
     ) -> None:
         with self._sessions() as session:
             record = session.get(RepairApprovalRecord, approval_id)
@@ -124,6 +133,7 @@ class SqlAlchemyVerificationStore:
             record is None
             or record.proposal_digest != proposal.patch_digest
             or record.approval_kind != approval_kind.value
+            or record.organization_id != organization_id
             or record.repository_identity
             != proposal.repository.strip().casefold()
             or record.base_commit_sha != proposal.base_commit_sha
@@ -132,7 +142,12 @@ class SqlAlchemyVerificationStore:
                 "A matching persisted patch approval is required."
             )
 
-    def complete(self, report: VerificationReport) -> VerificationReport:
+    def complete(
+        self,
+        report: VerificationReport,
+        *,
+        organization_id: str,
+    ) -> VerificationReport:
         report_data = report.model_dump(mode="json")
         sanitized = _redact_json_values(report_data)
         safe_report = VerificationReport.model_validate(sanitized)
@@ -149,16 +164,28 @@ class SqlAlchemyVerificationStore:
                 raise VerificationRunConflict(
                     "Verification report does not match the claimed proposal."
                 )
+            if record.organization_id != organization_id:
+                raise VerificationRunConflict(
+                    "Verification run belongs to another organization."
+                )
             record.status = safe_report.status.value
             record.report = safe_report.model_dump(mode="json")
             record.updated_at = datetime.now(timezone.utc)
         return safe_report
 
-    def get(self, verification_id: uuid.UUID | str) -> VerificationReport | None:
+    def get(
+        self,
+        verification_id: uuid.UUID | str,
+        *,
+        organization_id: str,
+    ) -> VerificationReport | None:
         with self._sessions() as session:
-            record = session.get(
-                VerificationRunRecord,
-                str(verification_id),
+            record = session.scalar(
+                select(VerificationRunRecord).where(
+                    VerificationRunRecord.verification_id
+                    == str(verification_id),
+                    VerificationRunRecord.organization_id == organization_id,
+                )
             )
         if record is None or record.report is None:
             return None
@@ -169,10 +196,12 @@ class SqlAlchemyVerificationStore:
         record: VerificationRunRecord,
         request_digest: str,
         proposal_digest: str,
+        organization_id: str,
     ) -> None:
         if (
             record.request_digest != request_digest
             or record.proposal_digest != proposal_digest
+            or record.organization_id != organization_id
         ):
             raise VerificationRunConflict(
                 "Verification ID is already bound to another request."

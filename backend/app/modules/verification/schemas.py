@@ -64,6 +64,7 @@ class VerificationRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     verification_id: UUID = Field(default_factory=uuid4)
+    organization_id: str | None = Field(default=None, max_length=36)
     proposal: PatchProposal
     approval_id: UUID
     ci_report: CIDiagnosisReport | None = None

@@ -100,15 +100,72 @@ async def get_installation_access_token(
     }
 
     async with httpx.AsyncClient(timeout=20.0) as client:
-        response = await client.post(
-            url,
-            headers=headers,
-        )
+        try:
+            response = await client.post(
+                url,
+                headers=headers,
+            )
+        except httpx.RequestError as exc:
+            raise RuntimeError(
+                "GitHub installation token exchange failed."
+            ) from exc
 
     if response.status_code != 201:
         raise RuntimeError(
             "Failed to create GitHub installation token: "
-            f"HTTP {response.status_code} - {response.text}"
+            f"HTTP {response.status_code}."
         )
 
-    return response.json()
+    token_data = response.json()
+    if not isinstance(token_data, dict) or not isinstance(
+        token_data.get("token"),
+        str,
+    ):
+        raise RuntimeError(
+            "GitHub returned an invalid installation token response."
+        )
+    return token_data
+
+
+async def get_installation_metadata(
+    installation_id: int,
+) -> dict[str, Any]:
+    if installation_id <= 0:
+        raise ValueError("A valid GitHub installation ID is required.")
+    headers = {
+        "Authorization": f"Bearer {generate_app_jwt()}",
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": GITHUB_API_VERSION,
+    }
+    async with httpx.AsyncClient(timeout=20.0) as client:
+        try:
+            response = await client.get(
+                f"{GITHUB_API_URL}/app/installations/{installation_id}",
+                headers=headers,
+            )
+        except httpx.RequestError as exc:
+            raise RuntimeError(
+                "GitHub installation lookup failed."
+            ) from exc
+    if response.status_code != 200:
+        raise RuntimeError(
+            "GitHub installation lookup failed "
+            f"with HTTP {response.status_code}."
+        )
+    data = response.json()
+    account = data.get("account") if isinstance(data, dict) else None
+    if (
+        not isinstance(data, dict)
+        or data.get("id") != installation_id
+        or not isinstance(account, dict)
+        or not isinstance(account.get("id"), int)
+        or not isinstance(account.get("login"), str)
+    ):
+        raise RuntimeError(
+            "GitHub returned invalid installation metadata."
+        )
+    return {
+        "installation_id": installation_id,
+        "account_id": account["id"],
+        "account_login": account["login"],
+    }

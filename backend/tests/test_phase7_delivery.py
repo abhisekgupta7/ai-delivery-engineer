@@ -1,7 +1,6 @@
 import asyncio
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
@@ -15,6 +14,9 @@ from sqlalchemy.orm import sessionmaker
 from app.db.models import (
     DeliveryJobRecord,
     DeliveryNotificationRecord,
+    PlatformOrganizationRecord,
+    PlatformInstallationRecord,
+    PlatformRepositoryRecord,
 )
 from app.modules.ci.schemas import (
     CIDiagnosisFinding,
@@ -42,6 +44,13 @@ from app.modules.delivery.store import (
 )
 from app.modules.delivery.worker import DeliveryWorker
 from app.api.v1 import delivery as delivery_api
+from app.api.v1.dependencies import current_organization, current_principal
+from app.modules.platform_auth.schemas import (
+    AuthenticatedPrincipal,
+    OrganizationContext,
+    OrganizationRole,
+)
+from app.modules.platform_auth.store import SqlAlchemyPlatformStore
 from app.modules.repairs.schemas import (
     PatchContentDraft,
     PatchProposal,
@@ -73,6 +82,7 @@ from langgraph.checkpoint.memory import MemorySaver
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 COMMIT = "a" * 40
+TEST_ORG_ID = "00000000-0000-4000-8000-000000000001"
 
 
 @pytest.fixture
@@ -86,6 +96,27 @@ def delivery_store(tmp_path, monkeypatch):
     command.upgrade(config, "head")
     engine = create_engine(database_url)
     sessions = sessionmaker(engine)
+    with sessions.begin() as session:
+        session.add(PlatformOrganizationRecord(
+            organization_id=TEST_ORG_ID,
+            slug="test-org",
+            max_concurrent_jobs=2,
+            daily_job_limit=100,
+            created_by_issuer="https://issuer.test",
+            created_by_subject="test-admin",
+        ))
+        session.add(PlatformInstallationRecord(
+            installation_id=77,
+            organization_id=TEST_ORG_ID,
+            github_account_id=123,
+            github_account_login="example",
+        ))
+        session.add(PlatformRepositoryRecord(
+            repository_id=456,
+            organization_id=TEST_ORG_ID,
+            installation_id=77,
+            repository_identity="example/sample",
+        ))
     yield SqlAlchemyDeliveryStore(sessions), sessions, engine
     engine.dispose()
 
@@ -110,6 +141,7 @@ def _request(**overrides):
     values = {
         "owner": "example",
         "repo": "sample",
+        "organization_id": TEST_ORG_ID,
         "installation_id": 77,
         "source_commit_sha": COMMIT,
         "pull_number": 12,
@@ -117,6 +149,16 @@ def _request(**overrides):
     }
     values.update(overrides)
     return DeliveryRequest(**values)
+
+
+def _create_job(store, request, idempotency_key):
+    return store.create(
+        request,
+        idempotency_key,
+        organization_id=TEST_ORG_ID,
+        created_by_issuer="https://issuer.test",
+        created_by_subject="test-user",
+    )
 
 
 def _review_report(*, findings=None):
@@ -267,7 +309,15 @@ class FixtureSpecialists:
         self.calls.append("repair")
         return _repair_plan(), _proposal()
 
-    async def apply_patch(self, github, proposal, approval_id, store):
+    async def apply_patch(
+        self,
+        github,
+        proposal,
+        approval_id,
+        store,
+        organization_id,
+    ):
+        assert organization_id == TEST_ORG_ID
         self.calls.append("apply_patch")
         self.applied.append((proposal.patch_digest, approval_id))
         return RepairApplicationResult(
@@ -449,7 +499,9 @@ async def test_checkpointed_orchestration_resumes_at_interrupted_node():
         interrupt_before=["code_quality"],
     )
     config = {
-        "configurable": {"thread_id": str(request.delivery_id)},
+        "configurable": {
+            "thread_id": f"{TEST_ORG_ID}:{request.delivery_id}",
+        },
     }
     await interrupted.ainvoke(
         DeliveryOrchestrationState(request=request),
@@ -481,9 +533,13 @@ async def test_delivery_creation_is_idempotent_by_key_and_ci_delivery(
         run_review=False,
         ci_event=_ci_event("github-delivery-1"),
     )
-    first, duplicate = store.create(request, "event-key-0001")
+    first, duplicate = _create_job(store, request, "event-key-0001")
     same_event = request.model_copy(update={"delivery_id": uuid4()})
-    repeated, event_duplicate = store.create(same_event, "event-key-0002")
+    repeated, event_duplicate = _create_job(
+        store,
+        same_event,
+        "event-key-0002",
+    )
 
     assert duplicate is False
     assert event_duplicate is True
@@ -496,7 +552,7 @@ async def test_delivery_creation_is_idempotent_by_key_and_ci_delivery(
         })
     })
     with pytest.raises(DeliveryJobConflict, match="bound to another"):
-        store.create(changed, "event-key-0001")
+        _create_job(store, changed, "event-key-0001")
 
 
 @pytest.mark.asyncio
@@ -509,7 +565,7 @@ async def test_delivery_worker_bounds_concurrency_and_persists_results(
         for index in range(3)
     ]
     for index, request in enumerate(requests):
-        store.create(request, f"worker-key-{index:04d}")
+        _create_job(store, request, f"worker-key-{index:04d}")
 
     active = 0
     maximum_active = 0
@@ -592,7 +648,7 @@ def test_worker_slots_enforce_global_capacity_across_store_instances(
 async def test_notification_outbox_retries_provider_failure(delivery_store):
     store, sessions, _ = delivery_store
     request = _request()
-    store.create(request, "notify-key-0001")
+    _create_job(store, request, "notify-key-0001")
     claimed = store.claim_next(
         "worker-notify",
         lease_seconds=60,
@@ -651,23 +707,49 @@ async def test_notification_outbox_retries_provider_failure(delivery_store):
         assert session.query(DeliveryNotificationRecord).one().status == "sent"
 
 
-def test_delivery_api_requires_token_and_deduplicates_requests(
+def test_delivery_api_requires_oidc_and_deduplicates_requests(
     delivery_store,
     monkeypatch,
 ):
-    store, _, _ = delivery_store
-    monkeypatch.setattr(
-        delivery_api,
-        "settings",
-        SimpleNamespace(delivery_api_token="delivery-test-token"),
+    store, sessions, _ = delivery_store
+    principal = AuthenticatedPrincipal(
+        issuer="https://issuer.test",
+        subject="test-user",
+        expires_at=4_000_000_000,
+    )
+    organization = OrganizationContext(
+        organization_id=TEST_ORG_ID,
+        slug="test-org",
+        role=OrganizationRole.OWNER,
+        max_concurrent_jobs=2,
+        daily_job_limit=100,
     )
     monkeypatch.setattr(
         delivery_api,
-        "create_delivery_job",
-        lambda payload, *, idempotency_key: store.create(
+        "get_platform_store",
+        lambda: SqlAlchemyPlatformStore(sessions),
+    )
+
+    def create_job(
+        payload,
+        *,
+        idempotency_key,
+        organization_id,
+        created_by_issuer,
+        created_by_subject,
+    ):
+        return store.create(
             payload,
             idempotency_key,
-        ),
+            organization_id=organization_id,
+            created_by_issuer=created_by_issuer,
+            created_by_subject=created_by_subject,
+        )
+
+    monkeypatch.setattr(
+        delivery_api,
+        "create_delivery_job",
+        create_job,
     )
     app = FastAPI()
     app.include_router(delivery_api.router)
@@ -675,15 +757,21 @@ def test_delivery_api_requires_token_and_deduplicates_requests(
     request = _request()
     payload = request.model_dump(mode="json")
 
-    unauthorized = client.post(
+    legacy_token = client.post(
         "/jobs",
         json=payload,
-        headers={"Idempotency-Key": "api-key-0001"},
+        headers={
+            "Idempotency-Key": "api-key-0001",
+            "X-Delivery-Token": "legacy-token",
+        },
     )
-    assert unauthorized.status_code == 401
+    assert legacy_token.status_code == 401
+
+    app.dependency_overrides[current_principal] = lambda: principal
+    app.dependency_overrides[current_organization] = lambda: organization
 
     headers = {
-        "X-Delivery-Token": "delivery-test-token",
+        "X-Organization-ID": TEST_ORG_ID,
         "Idempotency-Key": "api-key-0001",
     }
     created = client.post("/jobs", json=payload, headers=headers)
@@ -706,7 +794,7 @@ async def test_delivery_worker_cancellation_and_timeout_are_terminal(
         await asyncio.Event().wait()
 
     request = _request()
-    store.create(request, "cancel-key-0001")
+    _create_job(store, request, "cancel-key-0001")
     worker = DeliveryWorker(
         store,
         workflow_runner=blocking_workflow,
@@ -729,7 +817,7 @@ async def test_delivery_worker_cancellation_and_timeout_are_terminal(
     async def slow_workflow(unused_request):
         await asyncio.sleep(2)
 
-    store.create(timeout_request, "timeout-key-001")
+    _create_job(store, timeout_request, "timeout-key-001")
     timeout_worker = DeliveryWorker(
         store,
         workflow_runner=slow_workflow,
@@ -751,7 +839,7 @@ async def test_worker_retries_transient_failures_then_stops_at_limit(
 ):
     store, sessions, _ = delivery_store
     request = _request()
-    store.create(request, "retry-key-0001")
+    _create_job(store, request, "retry-key-0001")
     calls = 0
 
     async def failed_workflow(unused_request):
@@ -796,7 +884,7 @@ async def test_expired_worker_lease_recovers_then_exhausts_retry_limit(
 ):
     store, sessions, _ = delivery_store
     request = _request()
-    store.create(request, "lease-key-0001")
+    _create_job(store, request, "lease-key-0001")
     first = store.claim_next(
         "worker-crashed",
         lease_seconds=30,
@@ -844,7 +932,7 @@ def test_cancel_requested_job_becomes_terminal_after_worker_lease_expires(
 ):
     store, sessions, _ = delivery_store
     request = _request()
-    store.create(request, "cancel-recovery-0001")
+    _create_job(store, request, "cancel-recovery-0001")
     store.claim_next(
         "worker-cancelled",
         lease_seconds=30,

@@ -38,7 +38,8 @@ async def test_gemini_client_rejects_malformed_result(monkeypatch):
     client = GeminiClient.__new__(GeminiClient)
 
     class StructuredModel:
-        async def ainvoke(self, prompt):
+        async def ainvoke(self, prompt, *, config=None):
+            del prompt, config
             return {"summary": "too short"}
 
     client._structured_model = StructuredModel()

@@ -8,14 +8,19 @@ import os
 
 from dotenv import load_dotenv
 from fastapi import APIRouter, Header, HTTPException, Request
+from sqlalchemy.exc import SQLAlchemyError
 
-from app.agents.ci_diagnosis.service import diagnose_ci_event
 from app.core.config import settings
-from app.integrations.github.auth import get_installation_access_token
-from app.integrations.github.client import GitHubClient
+from app.modules.delivery.store import (
+    DeliveryJobConflict,
+    DeliveryQuotaExceeded,
+)
+from app.modules.delivery.schemas import DeliveryRequest
+from app.modules.delivery.service import create_delivery_job
 from app.modules.ci.delivery_store import get_webhook_delivery_store
 from app.modules.ci.events import parse_ci_webhook_event
 from app.modules.ci.schemas import CIEventDisposition, CIEventName
+from app.modules.platform_auth.store import get_platform_store
 
 load_dotenv()
 
@@ -87,7 +92,7 @@ async def _process_ci_delivery(
             event.head_sha,
             settings.ci_delivery_lease_seconds,
         )
-    except Exception as exc:
+    except (RuntimeError, SQLAlchemyError) as exc:
         logger.error(
             "Could not claim GitHub CI delivery",
             extra={
@@ -115,35 +120,65 @@ async def _process_ci_delivery(
         }
 
     if event.disposition == CIEventDisposition.IGNORE:
-        await asyncio.to_thread(
-            store.finish,
-            delivery_id,
-            "ignored",
-        )
+        await asyncio.to_thread(store.finish, delivery_id, "ignored")
         return {
             "status": "ignored",
             "delivery_id": delivery_id,
         }
 
     try:
-        token_data = await get_installation_access_token(
-            event.installation_id
+        platform_store = get_platform_store()
+        registration = await asyncio.to_thread(
+            platform_store.find_repository_by_github_id,
+            event.repository_id,
         )
-        async with GitHubClient(
-            access_token=token_data["token"]
-        ) as github:
-            report = await diagnose_ci_event(github, event)
+        if registration is None:
+            await asyncio.to_thread(store.finish, delivery_id, "ignored")
+            return {
+                "status": "ignored",
+                "delivery_id": delivery_id,
+                "reason": "repository_not_registered",
+            }
+        organization_id, installation_id, repository_identity = registration
+        expected_identity = (
+            f"{event.repository_owner}/{event.repository_name}"
+        ).casefold()
+        if (
+            installation_id != event.installation_id
+            or repository_identity != expected_identity
+        ):
+            raise ValueError(
+                "Webhook repository does not match registered GitHub ownership."
+            )
+        request = DeliveryRequest(
+            organization_id=organization_id,
+            owner=event.repository_owner,
+            repo=event.repository_name,
+            installation_id=event.installation_id,
+            source_commit_sha=event.head_sha,
+            ci_event=event,
+        )
         await asyncio.to_thread(
-            store.finish,
-            delivery_id,
-            "processed",
+            create_delivery_job,
+            request,
+            idempotency_key=delivery_id,
+            organization_id=organization_id,
+            created_by_issuer="github-webhook",
+            created_by_subject=str(event.installation_id),
         )
+        await asyncio.to_thread(store.finish, delivery_id, "processed")
         return {
-            "status": "processed",
+            "status": "queued",
             "delivery_id": delivery_id,
-            "diagnosis": report.model_dump(mode="json"),
+            "organization_id": organization_id,
         }
-    except Exception as exc:
+    except (
+        RuntimeError,
+        ValueError,
+        SQLAlchemyError,
+        DeliveryJobConflict,
+        DeliveryQuotaExceeded,
+    ) as exc:
         try:
             await asyncio.to_thread(
                 store.finish,
@@ -151,7 +186,7 @@ async def _process_ci_delivery(
                 "failed",
                 exc.__class__.__name__,
             )
-        except Exception as store_exc:
+        except (RuntimeError, SQLAlchemyError) as store_exc:
             logger.error(
                 "Could not update failed GitHub CI delivery",
                 extra={
@@ -164,16 +199,12 @@ async def _process_ci_delivery(
             extra={
                 "delivery_id": delivery_id,
                 "event": event_name,
-                "repository": (
-                    f"{event.repository_owner}/{event.repository_name}"
-                ),
-                "head_sha": event.head_sha,
                 "error_category": exc.__class__.__name__,
             },
         )
         raise HTTPException(
             status_code=503,
-            detail="CI event processing failed; delivery may be retried.",
+            detail="CI event could not be durably queued; delivery may be retried.",
         ) from None
 
 

@@ -1,11 +1,14 @@
 
+import asyncio
 import base64
 import re
+import time
 from typing import Any
 from urllib.parse import quote
 
 import httpx
 
+from app.core.metrics import increment, observe
 
 GITHUB_API_URL = "https://api.github.com"
 GITHUB_API_VERSION = "2022-11-28"
@@ -46,30 +49,68 @@ class GitHubClient:
         path: str,
         **kwargs: Any,
     ) -> httpx.Response:
-        try:
-            response = await self._client.request(
-                method,
-                path,
-                **kwargs,
-            )
-        except httpx.RequestError as exc:
-            raise GitHubAPIError(
-                f"GitHub API connection failed: {exc}"
-            ) from exc
-
-        if response.is_error:
+        started = time.perf_counter()
+        for attempt in range(3):
             try:
-                error_data = response.json()
-                message = error_data.get("message", response.text)
-            except ValueError:
-                message = response.text
+                response = await self._client.request(
+                    method,
+                    path,
+                    **kwargs,
+                )
+            except httpx.RequestError as exc:
+                increment(
+                    "ade_github_api_errors_total",
+                    labels={"status": "network"},
+                )
+                raise GitHubAPIError(
+                    "GitHub API connection failed."
+                ) from exc
 
-            raise GitHubAPIError(
-                f"GitHub API returned HTTP {response.status_code}: {message}",
-                status_code=response.status_code,
+            rate_limited = response.status_code == 429 or (
+                response.status_code == 403
+                and response.headers.get("x-ratelimit-remaining") == "0"
             )
+            if rate_limited and attempt < 2:
+                retry_after = self._rate_limit_delay(response)
+                if retry_after is not None and retry_after <= 5:
+                    await asyncio.sleep(retry_after)
+                    continue
+            observe(
+                "ade_github_api_request_duration_seconds",
+                time.perf_counter() - started,
+                labels={"method": method.upper()},
+            )
+            increment(
+                "ade_github_api_requests_total",
+                labels={"method": method.upper()},
+            )
+            if response.is_error:
+                increment(
+                    "ade_github_api_errors_total",
+                    labels={"status": str(response.status_code)},
+                )
+                raise GitHubAPIError(
+                    f"GitHub API returned HTTP {response.status_code}.",
+                    status_code=response.status_code,
+                )
+            return response
+        raise GitHubAPIError("GitHub API retry budget was exhausted.")
 
-        return response
+    @staticmethod
+    def _rate_limit_delay(response: httpx.Response) -> float | None:
+        retry_after = response.headers.get("retry-after")
+        if retry_after is not None:
+            try:
+                return max(0.0, float(retry_after))
+            except ValueError:
+                return None
+        reset_at = response.headers.get("x-ratelimit-reset")
+        if reset_at is not None:
+            try:
+                return max(0.0, float(reset_at) - time.time())
+            except ValueError:
+                return None
+        return None
 
     async def get_pull_request(
         self,
@@ -112,8 +153,20 @@ class GitHubClient:
 
             if len(page_files) < 100:
                 break
+            if page == 30:
+                raise GitHubAPIError(
+                    "Pull request file list exceeds the supported pagination limit."
+                )
 
         return files
+
+    async def get_repository(
+        self,
+        owner: str,
+        repo: str,
+    ) -> dict[str, Any]:
+        response = await self._request("GET", f"/repos/{owner}/{repo}")
+        return response.json()
 
     async def get_pull_request_diff(
         self,
