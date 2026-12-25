@@ -6,7 +6,7 @@ from typing import Any
 
 from tree_sitter_language_pack import get_parser
 
-from app.integrations.github.client import GitHubClient
+from app.integrations.github.client import GitHubClient, gather_bounded
 
 
 SUPPORTED_LANGUAGES = {
@@ -831,8 +831,6 @@ async def build_repository_index(
     owner = repository["owner"]
     repo = repository["name"]
 
-    indexed_files = []
-
     source_files = [
         file
         for file in snapshot["files"]
@@ -840,22 +838,19 @@ async def build_repository_index(
         and not file.get("is_symlink", False)
     ]
 
-    for position, file in enumerate(source_files, start=1):
-        path = file["path"]
-
+    async def index_file(file: dict[str, Any]) -> dict[str, Any]:
         source_text = await github.get_file_content(
             owner=owner,
             repo=repo,
-            path=path,
+            path=file["path"],
             ref=commit_sha,
         )
-
-        indexed_files.append(
-            index_source_file(
-                path=path,
-                file_sha=file["sha"],
-                source_text=source_text,
-            )
+        return index_source_file(
+            path=file["path"],
+            file_sha=file["sha"],
+            source_text=source_text,
         )
+
+    indexed_files = await gather_bounded(index_file, source_files)
 
     return build_index_document(snapshot, indexed_files)

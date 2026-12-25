@@ -83,13 +83,17 @@ class Settings:
     ci_min_confidence: float = _float_env("CI_MIN_CONFIDENCE", 0.75)
     ci_diagnosis_timeout_seconds: float = _float_env(
         "CI_DIAGNOSIS_TIMEOUT_SECONDS",
-        45.0,
+        120.0,
     )
     ci_delivery_lease_seconds: int = _int_env(
         "CI_DELIVERY_LEASE_SECONDS",
-        300,
+        600,
     )
 
+    # Propose a patch for webhook findings. Publishing always needs approval.
+    auto_repair_enabled: bool = (
+        os.getenv("AUTO_REPAIR_ENABLED", "true").lower() == "true"
+    )
     repair_max_files: int = _int_env("REPAIR_MAX_FILES", 5)
     repair_max_file_bytes: int = _int_env(
         "REPAIR_MAX_FILE_BYTES",
@@ -101,7 +105,7 @@ class Settings:
     )
     repair_operation_timeout_seconds: float = _float_env(
         "REPAIR_OPERATION_TIMEOUT_SECONDS",
-        60.0,
+        180.0,
     )
     repair_application_lease_seconds: int = _int_env(
         "REPAIR_APPLICATION_LEASE_SECONDS",
@@ -182,6 +186,11 @@ class Settings:
         1.0,
     )
 
+    # Reasoning models can take minutes on a large pull request.
+    operation_timeout_seconds: float = _float_env(
+        "AI_REVIEW_TIMEOUT_SECONDS",
+        180.0,
+    )
     max_findings: int = _int_env("AI_REVIEW_MAX_FINDINGS", 30)
     max_context_chars: int = _int_env(
         "AI_REVIEW_MAX_CONTEXT_CHARS",
@@ -193,7 +202,7 @@ class Settings:
     )
     max_output_tokens: int = _int_env(
         "AI_REVIEW_MAX_OUTPUT_TOKENS",
-        8192,
+        32_768,  # Includes the model's reasoning tokens.
     )
 
 
@@ -212,6 +221,9 @@ def validate_review_settings() -> None:
 
     if settings.max_findings < 1:
         raise ValueError("AI_REVIEW_MAX_FINDINGS must be at least 1.")
+
+    if settings.operation_timeout_seconds <= 0:
+        raise ValueError("AI_REVIEW_TIMEOUT_SECONDS must be positive.")
 
     if settings.max_context_chars < 1000:
         raise ValueError("AI_REVIEW_MAX_CONTEXT_CHARS must be at least 1000.")

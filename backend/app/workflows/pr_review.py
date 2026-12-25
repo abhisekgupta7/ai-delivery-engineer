@@ -53,7 +53,7 @@ class PRReviewWorkflowState(BaseModel):
 def build_pr_review_graph(github: Any, retry_policy: RetryPolicy | None = None):
     policy = retry_policy or RetryPolicy(
         max_attempts=3,
-        timeout_seconds=60.0,
+        timeout_seconds=settings.operation_timeout_seconds,
         backoff_seconds=1.0,
     )
 

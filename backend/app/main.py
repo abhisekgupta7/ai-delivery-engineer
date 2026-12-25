@@ -3,6 +3,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import time
 from contextlib import asynccontextmanager
 
@@ -13,7 +14,12 @@ from sqlalchemy.exc import ArgumentError, SQLAlchemyError
 
 from app.api.v1.router import api_router
 from app.core.logging import configure_logging
-from app.core.metrics import increment, observe, render_prometheus
+from app.core.metrics import (
+    increment,
+    observe,
+    render_prometheus,
+    set_gauge,
+)
 from app.core.config import settings
 from app.modules.delivery.store import get_delivery_store
 from app.modules.delivery.worker import get_delivery_worker
@@ -31,6 +37,7 @@ async def lifespan(_: FastAPI):
     worker_task = None
     worker = None
     if settings.delivery_worker_enabled:
+        _require_worker_compatible_event_loop()
         worker = get_delivery_worker()
         worker_task = asyncio.create_task(worker.run_forever())
     try:
@@ -41,6 +48,16 @@ async def lifespan(_: FastAPI):
             await asyncio.gather(worker_task, return_exceptions=True)
         if worker is not None:
             await worker.stop()
+
+
+def _require_worker_compatible_event_loop() -> None:
+    if sys.platform != "win32":
+        return
+    if isinstance(asyncio.get_running_loop(), asyncio.ProactorEventLoop):
+        raise RuntimeError(
+            "The delivery worker cannot use the default Windows event loop. "
+            "Start the API with `python -m app` instead of `uvicorn`."
+        )
 
 
 app = FastAPI(title="AI Delivery Engineer", lifespan=lifespan)
@@ -93,9 +110,15 @@ def readiness(response: Response) -> dict[str, object]:
             or bool(settings.gemini_api_key)
         ),
         "database": _database_ready(),
-        "verification_images": _verification_images_ready(),
-        "docker_runtime": _docker_runtime_ready(),
     }
+    # Verification is optional: it only gates readiness once configured.
+    verification_configured = bool(
+        settings.verification_python_image
+        or settings.verification_node_image
+    )
+    if verification_configured:
+        checks["verification_images"] = _verification_images_ready()
+        checks["docker_runtime"] = _docker_runtime_ready()
     is_ready = all(checks.values())
     response.status_code = 200 if is_ready else 503
     return {
@@ -104,6 +127,9 @@ def readiness(response: Response) -> dict[str, object]:
             name: "ok" if healthy else "unavailable"
             for name, healthy in checks.items()
         },
+        "verification": (
+            "configured" if verification_configured else "not_configured"
+        ),
     }
 
 
@@ -181,11 +207,12 @@ def _database_ready() -> bool:
 
 def _verification_images_ready() -> bool:
     return all(
-        image is not None and _DIGEST_PINNED_IMAGE.fullmatch(image)
+        _DIGEST_PINNED_IMAGE.fullmatch(image)
         for image in (
             settings.verification_python_image,
             settings.verification_node_image,
         )
+        if image
     )
 
 

@@ -4,6 +4,7 @@ from typing import Any
 from app.integrations.github.client import (
     GitHubAPIError,
     GitHubClient,
+    gather_bounded,
 )
 from app.modules.repositories.dependency_graph import get_transitive_dependents
 from app.modules.repositories.service import build_repository_intelligence
@@ -219,9 +220,10 @@ async def _fetch_related_file_contents(
         key=sort_key,
     )[:max_related_files]
 
-    results: list[dict[str, Any]] = []
-
-    for path, file_context in selected_files:
+    async def load_related_file(
+        item: tuple[str, dict[str, Any]],
+    ) -> dict[str, Any]:
+        path, file_context = item
         node = graph.get("nodes", {}).get(path, {})
         file_size = node.get("size", 0)
 
@@ -230,8 +232,7 @@ async def _fetch_related_file_contents(
                 f"Skipped: file size ({file_size} bytes) exceeds "
                 f"the {max_related_file_bytes}-byte context limit."
             )
-            results.append(file_context)
-            continue
+            return file_context
 
         try:
             file_context["content"] = await github.get_file_content(
@@ -243,9 +244,9 @@ async def _fetch_related_file_contents(
         except GitHubAPIError as exc:
             file_context["content_error"] = str(exc)
 
-        results.append(file_context)
+        return file_context
 
-    return results
+    return await gather_bounded(load_related_file, selected_files)
 
 
 def _build_static_analysis_context(
@@ -329,9 +330,7 @@ async def build_pull_request_context(
         pull_number,
     )
 
-    changed_files: list[dict[str, Any]] = []
-
-    for file in files:
+    async def load_changed_file(file: dict[str, Any]) -> dict[str, Any]:
         filename = file["filename"]
         status = file["status"]
 
@@ -358,7 +357,9 @@ async def build_pull_request_context(
             except GitHubAPIError as exc:
                 file_context["content_error"] = str(exc)
 
-        changed_files.append(file_context)
+        return file_context
+
+    changed_files = await gather_bounded(load_changed_file, files)
 
     # 3. Load TypeScript configuration at the exact PR head commit.
     tsconfig = await load_tsconfig_at_commit(

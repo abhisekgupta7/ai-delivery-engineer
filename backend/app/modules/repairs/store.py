@@ -78,6 +78,7 @@ class SqlAlchemyRepairStore:
         if event_type not in {
             "proposal_created",
             "workspace_cleanup_failed",
+            "github_pr_published",
         }:
             raise ValueError("Unsupported repair audit event.")
         with self._sessions.begin() as session:

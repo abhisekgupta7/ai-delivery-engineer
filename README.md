@@ -1,407 +1,199 @@
 # AI Delivery Engineer
 
-A full-stack application for AI-assisted software delivery operations.
+[![CI](https://github.com/abhisekgupta7/ai-delivery-engineer/actions/workflows/ci.yml/badge.svg)](https://github.com/abhisekgupta7/ai-delivery-engineer/actions/workflows/ci.yml)
 
-## Structure
+A GitHub App backend that reviews pull requests, diagnoses failed CI runs, and
+proposes fixes. A person approves each fix before it is opened as a pull
+request, and the repository's own CI then checks it.
 
-- `frontend/` - Next.js application
-- `backend/` - FastAPI application
-- `docker-compose.yml` - Local frontend and backend services
-- `.github/workflows/` - CI workflows
+**Status:** working prototype. The backend runs end to end on real GitHub pull
+requests. There is no user interface yet, and accuracy has not been measured on
+a labelled dataset.
 
-## Run locally
+## See it work
 
-The full API requires PostgreSQL, OIDC settings, a registered organization and
-repository, GitHub App credentials, and a Gemini key for AI workflows. For
-feature development, install backend dependencies and run the offline tests:
+A live test on a real Next.js repository, with three bugs planted on purpose:
+
+| Step | Result |
+|---|---|
+| [Pull request with 3 bugs](https://github.com/abhisekgupta7/everything/pull/12) | GitHub Actions failed |
+| AI review | Found all 3, with no false alarms |
+| [Fix pull request](https://github.com/abhisekgupta7/everything/pull/13), opened after human approval | GitHub Actions passed |
+| Fix merged into the original branch | The failing check turned green |
+
+This is one test with simple bugs, not an accuracy claim.
+
+## How it works
+
+```mermaid
+flowchart LR
+    PR[Pull request] --> WH[Signed webhook]
+    CI[Failed GitHub Actions run] --> WH
+    WH --> Q[(PostgreSQL job queue)]
+    Q --> W[LangGraph worker]
+    W --> R[Review or CI diagnosis]
+    R --> P[Proposed patch]
+    P --> H{Human approval}
+    H -->|approved| F[Fix pull request]
+    F --> G[Repository CI checks the fix]
+```
+
+1. GitHub sends a signed webhook. The app verifies it, removes duplicates, and
+   queues a job.
+2. A worker gathers the diff, related files, and a dependency graph at that
+   exact commit.
+3. Gemini returns structured findings. Each must quote real evidence from a
+   changed line or the CI log, or it is rejected.
+4. The app generates a patch, limited to a few eligible files, and waits.
+5. An owner or admin approves. The app opens a pull request from a new
+   `ai-fix/` branch.
+
+## Safety by design
+
+- Nothing is published without an authenticated human approval, tied to the
+  exact patch by its SHA-256 digest.
+- Fixes go to a new branch. The app never pushes to an existing branch and
+  never merges.
+- Publishing stops if the target branch has moved since the patch was written.
+- Forks and the app's own fix branches are never repaired, which prevents loops.
+- Environment files, private keys, and workflow files cannot be edited.
+- Repository content is treated as untrusted, and secrets are redacted.
+- Organizations are isolated, with roles, job limits, and daily token budgets.
+
+## Tech stack
+
+| Area | Tools |
+|---|---|
+| API | Python 3.12, FastAPI, Pydantic |
+| AI workflows | LangGraph, LangChain, Google Gemini |
+| Code analysis | Tree-sitter (TypeScript, JavaScript, Python) |
+| Data | PostgreSQL, SQLAlchemy, Alembic |
+| Auth | OIDC, GitHub App, HMAC-signed webhooks |
+| Operations | Docker Compose, GitHub Actions, Prometheus metrics |
+| Frontend | Next.js (placeholder only) |
+
+## Run the tests
+
+No credentials are needed. Commands are for Windows PowerShell.
 
 ```powershell
-cd backend
-python -m pip install -r requirements.txt
+git clone https://github.com/abhisekgupta7/ai-delivery-engineer.git
+cd ai-delivery-engineer\backend
+python -m venv .venv
+.venv\Scripts\Activate.ps1
+python -m pip install -r requirements-dev.txt
 python -m pytest -q tests
 ```
 
-To run the application locally, configure the required environment variables
-listed in [Production hardening and operations](#production-hardening-and-operations),
-apply migrations, then start the backend and frontend separately:
+PostgreSQL tests are skipped unless `ADE_POSTGRES_TEST_URL` points to a
+disposable database. CI runs them all.
+
+## Run it on your own repository
+
+You need PostgreSQL, a [Gemini API key](https://aistudio.google.com/), and a
+public address for webhooks, such as an ngrok tunnel to port 8000.
+
+**1. Create and install a GitHub App**
+
+- Webhook URL: `https://<your-address>/api/v1/webhooks/github`
+- Read and write: Contents, Pull requests
+- Read-only: Actions, Checks
+- Events: Pull request, Workflow run
+
+**2. Create `backend/.env`**
+
+```ini
+GITHUB_APP_ID=
+GITHUB_WEBHOOK_SECRET=
+GITHUB_PRIVATE_KEY_PATH=secrets/github-app.pem
+
+GEMINI_API_KEY=
+GEMINI_MODEL=gemini-3.6-flash
+
+REPOSITORY_INTELLIGENCE_DATABASE_URL=postgresql+psycopg://user:password@localhost:5432/ai_delivery_engineer
+
+# These values match the local login helper below.
+OIDC_ISSUER=http://127.0.0.1:9000
+OIDC_AUDIENCE=ai-delivery-engineer
+OIDC_JWKS_URL=http://127.0.0.1:9000/jwks
+PLATFORM_BOOTSTRAP_ISSUER=http://127.0.0.1:9000
+PLATFORM_BOOTSTRAP_SUBJECT=local-admin
+```
+
+**3. Start it** from `backend/`, with the virtual environment active in both
+terminals:
 
 ```powershell
-cd backend
+# Terminal 1: local login helper. Prints a token. Never use it in production.
+python scripts\dev_oidc.py
+
+# Terminal 2
 alembic upgrade head
-python -m uvicorn app.main:app --reload --port 8000
-
-cd frontend
-npm install
-npm run dev
+python -m app --port 8000
 ```
 
-Open http://localhost:3000. The backend health endpoint is available at http://localhost:8000/health.
+`http://localhost:8000/ready` should report `ready`. Use `python -m app` rather
+than `uvicorn` on Windows, where the worker needs a different event loop.
 
-## Docker Compose
-
-Compose requires the OIDC/GitHub/Gemini settings and secret files named by the
-environment variables in `docker-compose.yml`. It does not mount the Docker
-socket into the backend.
+**4. Register your repository**
 
 ```powershell
-docker compose up --build
+$api = "http://localhost:8000/api/v1"
+$headers = @{ Authorization = "Bearer <token>" }
+$installation = 12345678   # your GitHub App installation ID
+function Send($path, $body) {
+    Invoke-RestMethod "$api$path" -Method Post -Headers $headers `
+        -ContentType "application/json" -Body ($body | ConvertTo-Json)
+}
+
+$org = Send "/platform/organizations" @{ slug = "my-team" }
+$headers["X-Organization-ID"] = $org.organization_id
+$base = "/platform/organizations/$($org.organization_id)"
+Send "$base/github-installations" @{ installation_id = $installation }
+Send "$base/repositories" @{
+    owner = "<owner>"; repository = "<repo>"; installation_id = $installation
+}
 ```
 
-## Repository intelligence persistence
-
-Repository snapshots, indexes, and dependency graphs are cached by GitHub
-repository ID (or normalized `owner/repository` identity when unavailable) and
-immutable commit SHA. Without a database URL, the service uses a process-local
-cache. For persistence, configure
-`REPOSITORY_INTELLIGENCE_DATABASE_URL` with a PostgreSQL SQLAlchemy URL, then
-run the migration from `backend/`:
+**5. Open a pull request.** The webhook response, shown under the App's
+**Advanced > Recent Deliveries**, contains a `job_id`.
 
 ```powershell
-$env:REPOSITORY_INTELLIGENCE_DATABASE_URL = "postgresql+psycopg://user:password@localhost/ai_delivery_engineer"
-alembic upgrade head
+# Read the findings and the proposed patch
+Invoke-RestMethod "$api/delivery/jobs/<job_id>" -Headers $headers | ConvertTo-Json -Depth 10
+
+# Approve it and open the fix pull request
+Invoke-RestMethod "$api/delivery/jobs/<job_id>/publish-fix" -Method Post -Headers $headers
 ```
 
-Artifacts are immutable per repository and commit. Incompatible schema versions
-are invalidated and rebuilt; cache invalidation removes one repository/commit
-entry and its dependent artifacts. Incremental indexing is attempted only when
-the cached commit is the current commit's first parent and GitHub's comparison
-matches the snapshot file changes. Otherwise the service performs a full index.
+If the repository has no CI yet, start from
+[nextjs-ci.yml](docs/examples/nextjs-ci.yml).
 
-## PR quality analysis
+## Known limits
 
-The backend exposes `POST /api/v1/quality/run` for a separate, read-only
-code-quality analysis workflow. Configure
-`AI_CODE_QUALITY_ENABLED`, `AI_CODE_QUALITY_MAX_FINDINGS`,
-`AI_CODE_QUALITY_MAX_CONTEXT_CHARS`, `AI_CODE_QUALITY_MIN_CONFIDENCE`,
-`GEMINI_API_KEY`, and the GitHub App credentials.
-Authenticate with an OIDC bearer token and `X-Organization-ID`; the requested
-repository and installation must be registered to that organization. Unlike
-the PR review endpoint, quality analysis has no publication option; it never
-submits a GitHub review.
+- Results vary between runs. On one larger pull request, one run reported five
+  bugs and another reported three of them.
+- Passing CI does not prove a fix is right. Always read the diff.
+- A pull request that also fails CI can produce two similar patches.
+- Running a repository's own tests in a sandbox before publishing is
+  implemented but has not been exercised with real containers.
 
-Both workflows consume repository intelligence at the PR head commit. Static
-checks run locally and semantic findings are validated against added diff lines.
-Quality checks cover unresolved repository imports, parser diagnostics,
-Python unused imports and complexity, and explicit placeholder markers. They
-do not infer whether code was AI-generated.
-
-Offline labeled fixtures and metric helpers are in `backend/evaluation/` and
-`backend/app/modules/{reviews,code_quality}/evaluation.py`. Run them with
-`cd backend; python -m pytest tests/test_phase3_quality.py -q`. The small
-hand-authored fixtures measure deterministic rule behavior only; they are not a
-representative estimate of semantic model accuracy. End-to-end PR review and
-semantic quality accuracy have not yet been measured against a held-out,
-labeled dataset.
-
-## CI/CD diagnosis
-
-The GitHub webhook endpoint accepts `workflow_run`, `workflow_job`,
-`check_run`, and `check_suite` events. Subscribe the GitHub App webhook to
-those events and configure `GITHUB_WEBHOOK_SECRET`; requests are HMAC-verified
-before parsing. The App needs read access to Actions, Checks, and repository
-contents. The handler deduplicates and persists eligible events as delivery
-jobs, then acknowledges them; it does not run AI diagnosis inline. The
-background delivery worker performs diagnosis at the webhook commit SHA.
-CI diagnosis requires `GEMINI_API_KEY` and the existing GitHub App credentials.
-
-CI event deduplication uses the shared PostgreSQL database configured by
-`REPOSITORY_INTELLIGENCE_DATABASE_URL`. Apply migrations from `backend/` before
-enabling CI webhooks:
-
-```powershell
-alembic upgrade head
-```
-
-Set `CI_DIAGNOSIS_ENABLED=true` to queue failed terminal events. Success and
-non-terminal events are recorded as ignored. The handler fails closed if the
-database is unavailable or migrations have not been applied. Log archives and
-prompt context are bounded by `CI_MAX_LOG_ARCHIVE_BYTES`, `CI_MAX_LOG_CHARS`,
-and `CI_MAX_CONTEXT_CHARS`; captured logs and model output are redacted and
-validated against the exact event commit. Diagnosis does not post GitHub
-comments or modify repositories.
-
-Run the deterministic CI fixture and workflow tests from `backend/` with
-`python -m pytest tests/test_phase4_ci.py -q`. The small hand-authored
-classification fixtures measure deterministic rule behavior only; semantic
-diagnosis accuracy and production accuracy have not been measured on a
-representative labeled dataset.
-
-## Controlled repair proposals
-
-Phase 5 adds a service-level workflow that consumes validated PR review and/or
-CI diagnosis reports at one commit. A caller supplies the target branch; both
-planning and application verify that it still points to the report commit.
-Planning uses repository intelligence to constrain eligible paths, generates
-complete file content through structured model output, and creates a
-deterministic unified diff. It never executes generated text.
-
-Repair operations require the shared database and current migrations:
-
-```powershell
-cd backend
-alembic upgrade head
-```
-
-The application lifecycle is deliberately separate:
-
-1. `create_repair_proposal(...)` returns a patch proposal and records its
-   digest.
-2. An authenticated human action calls `record_human_approval(...)` with
-   `RepairApprovalKind.APPLY_PATCH`.
-3. `apply_approved_repair(...)` requires that exact approval, rechecks the
-   branch commit and every Git blob SHA, then writes only to a new isolated
-   workspace.
-4. `cleanup_repair_workspace(...)` removes the workspace and records the
-   cleanup.
-
-The Phase 8 approvals API derives the approving issuer and subject from the
-validated OIDC bearer token and enforces the organization approver role.
-`PUBLISH_GITHUB_PR` is a separate approval scope, but PR publishing is not
-implemented.
-No repair is triggered by a webhook, and no GitHub branch or repository
-worktree is modified.
-
-Sensitive paths (including environment files, private-key files, and
-`.github/workflows/`) are excluded. Secret-like source files are rejected
-before model submission. Limits are configurable with `REPAIR_MAX_FILES`,
-`REPAIR_MAX_FILE_BYTES`, `REPAIR_MAX_CONTEXT_CHARS`,
-`REPAIR_OPERATION_TIMEOUT_SECONDS`,
-`REPAIR_APPLICATION_LEASE_SECONDS`, and `REPAIR_WORKSPACE_ROOT`.
-
-Run deterministic repair tests from `backend/` with
-`python -m pytest tests/test_phase5_repairs.py -q`. Generated patches are
-proposals only; Phase 5 does not claim they are correct or working. Independent
-verification remains out of scope.
-
-## Independent repair verification
-
-Phase 6 exposes the service-level `verify_approved_repair(...)` workflow. It
-requires the exact persisted `APPLY_PATCH` approval, verifies the proposal
-digest and base commit, and loads repository intelligence at that commit.
-Separate baseline and patched workspaces are built from the Git tree; the
-approved unified diff and each source blob SHA are checked before any project
-command runs.
-
-Apply the verification audit migration from `backend/`:
-
-```powershell
-alembic upgrade head
-```
-
-Verification uses a fixed command allowlist selected from project
-configuration: configured Python pytest/build/Ruff/mypy checks and configured
-Node test/build/lint/TypeScript checks. Node dependencies are installed only
-with `npm ci --offline --ignore-scripts`; no package lifecycle scripts or
-network access are allowed during installation. Python dependencies are not
-installed dynamically; the Python image must already contain the required
-locked project dependencies and check tools.
-
-Set `VERIFICATION_PYTHON_IMAGE` and/or `VERIFICATION_NODE_IMAGE` to approved,
-locally available container image references pinned by `@sha256:<digest>`.
-Images are never pulled by verification. Each check runs in a fresh Docker
-container with no network, a read-only container root, no Linux capabilities,
-a non-root UID, process/memory/CPU/output limits, and only a disposable
-repository copy mounted writable. Do not use images containing application
-credentials. Project tests, builds, and lint scripts are untrusted code even
-inside this boundary.
-The writable bind mount has no filesystem quota; operate verification on
-dedicated storage with capacity monitoring. A failed container-cleanup attempt
-is recorded and prevents a `VERIFIED` result.
-
-The report records the proposal digest, base commit, check IDs, command
-identifiers, image digests, lock/config digests, tool versions, exit status,
-output hashes, and bounded redacted excerpts. It distinguishes regressions
-from identical baseline failures and reports when an original CI failure was
-not reproduced, remains unresolved, or could not be checked. When a CI report
-is supplied, callers must map its original failure to local check IDs using
-`original_failure_check_ids`; without that explicit mapping, resolution is
-reported as unavailable and the result cannot be `VERIFIED`. `VERIFIED` is
-reserved for cases where every planned check ran and passed, with any mapped
-CI failure reproduced and resolved. A repeated request with the same
-verification UUID returns its persisted report; use a new UUID for a new run.
-
-Limits are configurable with `VERIFICATION_CHECK_TIMEOUT_SECONDS`,
-`VERIFICATION_OPERATION_TIMEOUT_SECONDS`, `VERIFICATION_MAX_FILES`,
-`VERIFICATION_MAX_FILE_BYTES`, `VERIFICATION_MAX_REPOSITORY_BYTES`,
-`VERIFICATION_MAX_OUTPUT_BYTES`, and `VERIFICATION_WORKSPACE_ROOT`.
-Sensitive paths and secret-bearing files are excluded from the workspace and
-listed in the report. Verification is service-level only; it does not publish,
-merge, or modify the original repository. Run deterministic tests from
-`backend/` with `python -m pytest tests/test_phase6_verification.py -q`.
-
-## Phase 7 delivery orchestration
-
-The delivery orchestrator is an independent LangGraph that delegates to the
-existing PR review, code-quality, CI diagnosis, repair, and verification
-services. Specialist workflows remain separate and their reports must match
-the delivery's repository and immutable source commit. The orchestrator does
-not duplicate specialist logic, publish reviews, create fix PRs, or merge.
+## Project layout
 
 ```text
-Authenticated job API
-        |
-        v
-PostgreSQL job row + lifecycle audit + notification outbox
-        |
-        v
-PostgreSQL lease-claimed worker -- PostgreSQL LangGraph checkpoint
-        |
-        +--> PR review --> code quality --> CI diagnosis
-        |                              |
-        |                              v
-        +--> repair planning --[APPLY_PATCH approval]--> patch application
-                                                       |
-                                                       v
-                                           independent verification
-        |
-        v
-Commit-validated consolidated report
+backend/app/api/           HTTP endpoints and webhooks
+backend/app/workflows/     LangGraph workflows
+backend/app/agents/        Prompts and output validation
+backend/app/modules/       Repairs, CI, repositories, delivery, auth
+backend/app/integrations/  GitHub and Gemini clients
+backend/tests/             Test suite
+docs/REFERENCE.md          Design details, limits, and operations
+frontend/                  Next.js placeholder
 ```
 
-Jobs move through `pending -> running -> completed | partial | failed |
-timed_out | awaiting_approval | cancelled`. Running jobs may also enter
-`cancel_requested`; a worker observes that request and records a cancelled
-terminal report. A worker that disappears leaves a lease; another worker may
-recover the job after the lease expires, resuming from the PostgreSQL
-LangGraph checkpoint. A cancelled job whose worker disappears is finalized as
-cancelled after its lease expires rather than remaining stuck. Retry attempts are bounded by
-`AI_DELIVERY_MAX_ATTEMPTS`. Specialist failures and unavailable results remain
-visible and are never treated as success. The report and lifecycle events
-retain specialist-level status, failure category, and redacted message.
+## Next
 
-Configure PostgreSQL and apply migrations from `backend/` before running the
-API or workers:
-
-```powershell
-$env:REPOSITORY_INTELLIGENCE_DATABASE_URL = "postgresql+psycopg://user:password@localhost/ai_delivery_engineer"
-alembic upgrade head
-```
-
-`0005_delivery_orchestration` creates the job, event, outbox, and global worker
-slot tables. LangGraph's `AsyncPostgresSaver` creates its checkpoint tables
-through its own `setup()` call at worker startup; the PostgreSQL role needs
-permission to create those tables. Set `AI_DELIVERY_WORKER_ENABLED=true` to
-run the polling worker in the API process, or disable it and run a separately
-managed worker from `backend/` with
-`python -m app.modules.delivery.worker`. The default enables the worker only
-when `REPOSITORY_INTELLIGENCE_DATABASE_URL` is configured.
-
-The API is mounted under `/api/v1/delivery`. Requests require an OIDC bearer
-token and `X-Organization-ID`; repository and installation ownership are
-checked against the organization's registry:
-
-- `POST /jobs` creates a job; requires `Idempotency-Key`. Repeated identical
-  submissions return the existing job;
-  mismatched reuse is a conflict. CI delivery IDs are independently
-  deduplicated.
-- `GET /jobs/{job_id}` reads the persisted status and report.
-- `GET /jobs/{job_id}/events` reads lifecycle audit events.
-- `POST /jobs/{job_id}/cancel` requests cancellation.
-
-The request contains `owner`, `repo`, `installation_id`, and a full
-`source_commit_sha`, plus selected workflow inputs such as `pull_number`,
-`run_review`, `run_code_quality`, or `ci_event`. Repair planning requires a
-target ref and stops at the `APPLY_PATCH` approval gate. Patch application
-requires the separately persisted, approved proposal and approval ID; the
-verification request is separately validated. GitHub publication and
-fix-PR creation are not implemented by this phase and remain separate
-approval scopes.
-
-Concurrency uses PostgreSQL worker-slot leases (1-32 slots), not Redis or a
-second queue. Configure `AI_DELIVERY_MAX_CONCURRENCY`,
-`AI_DELIVERY_MAX_ATTEMPTS`, `AI_DELIVERY_SPECIALIST_TIMEOUT_SECONDS`,
-`AI_DELIVERY_JOB_TIMEOUT_SECONDS`, `AI_DELIVERY_JOB_LEASE_SECONDS`, and
-`AI_DELIVERY_POLL_INTERVAL_SECONDS`. Keep concurrency configuration and
-notification-provider configuration consistent across worker replicas. The
-lease must exceed the job timeout. A provider-neutral notification outbox is
-included; without a configured provider, pending notifications are explicitly
-marked `skipped`, not reported as delivered. Provider failures are retried
-with bounded backoff and an idempotency key.
-
-The orchestration LangSmith span contains delivery ID, repository, commit,
-requested workflow names, outcome statuses, and approval transition only.
-Request bodies, source code, findings, and reports are excluded. When LangSmith
-is not configured, the worker and API use structured local logging.
-
-Run offline delivery orchestration tests from `backend/` with
-`python -B -m pytest tests/test_phase7_delivery.py -q`. These tests use
-SQLite, mocked specialists, and `MemorySaver` for graph recovery. PostgreSQL
-job claiming and durable checkpoint recovery have not been verified against a
-live PostgreSQL server. Actual Docker execution for Phase 6 remains
-unverified; verification is therefore not a claim that proposed patches work.
-
-## Production hardening and operations
-
-The API validates OIDC JWT signatures using `OIDC_ISSUER`, `OIDC_AUDIENCE`,
-and `OIDC_JWKS_URL`. Create the first organization only with the configured
-`PLATFORM_BOOTSTRAP_ISSUER` and `PLATFORM_BOOTSTRAP_SUBJECT`; that identity is
-the initial owner. Owners/admins manage organization members and registered
-GitHub installations/repositories through `/api/v1/platform`. Organization
-roles are `owner`, `admin`, `approver`, `operator`, and `viewer`. The
-`X-Organization-ID` header selects a tenant; it does not grant access without
-an OIDC-authenticated membership. Do not send approver or installation
-identity fields as a substitute for authorization.
-
-Organization owners set `max_concurrent_jobs`, `daily_job_limit`, and
-`daily_model_token_limit` when creating an organization (defaults: 2 active
-jobs, 100 jobs/day, and 1,000,000 estimated model tokens/day). Before each
-provider call, the platform reserves a conservative estimate based on prompt
-length and configured maximum output tokens. Failed calls are not refunded,
-so this is an operational usage guard rather than provider-billing
-reconciliation; `/metrics` token and cost data is separately estimated from
-provider callback usage when available.
-
-Use the PostgreSQL SQLAlchemy URL in
-`REPOSITORY_INTELLIGENCE_DATABASE_URL` and apply migrations before serving
-traffic:
-
-```powershell
-cd backend
-$env:REPOSITORY_INTELLIGENCE_DATABASE_URL = "postgresql+psycopg://ade:password@localhost/ai_delivery_engineer"
-alembic upgrade head
-```
-
-Back up with `pg_dump --format=custom`; restore into a new, empty database
-first, validate it, and only then switch application traffic:
-
-```powershell
-pg_dump -h db.example -U ade -d ai_delivery_engineer --format=custom --file=ade.dump
-createdb -h db.example -U ade ai_delivery_engineer_restore
-pg_restore -h db.example -U ade -d ai_delivery_engineer_restore --exit-on-error ade.dump
-psql -h db.example -U ade -d ai_delivery_engineer_restore -c "SELECT version_num FROM alembic_version"
-```
-
-Keep the backup, database credentials, and OIDC/GitHub/Gemini secrets outside
-the repository. Schedule and monitor backups, encrypt them at rest, and
-regularly test restore to a separate database. For rollback, stop workers,
-restore the previous application image, and apply only a reviewed database
-migration rollback or restore; do not assume an application rollback also
-reverses schema changes. The backup/restore commands were exercised against
-the isolated PostgreSQL test cluster; production backup retention, encryption,
-and deployment rollback have not been tested.
-
-Compose binds API ports to loopback, uses secret files, a read-only backend
-root filesystem, non-root execution, dropped capabilities, and CPU/memory/PID
-limits. The backend intentionally has no Docker socket. Verification requires
-a separately operated, restricted Docker execution service/host and is not
-ready in the Compose deployment as written. Do not enable verification until
-that boundary, actual container execution, disk quotas, and cleanup have been
-tested. Image references in the backend Dockerfile and Compose file are
-digest-pinned; the Docker build has not been run in this environment.
-
-`/health` is a liveness endpoint; `/ready` checks configured dependencies and
-runtime prerequisites; `/metrics` exposes process-local Prometheus metrics.
-Metrics are not a durable monitoring backend and must be scraped and protected
-by deployment infrastructure. Configure rate limits, secure TLS termination,
-network policy, secret rotation, PostgreSQL backups, and monitoring before
-production exposure. Cost metrics are estimates when pricing variables are
-configured, not provider billing records.
-
-Validation evidence is separated deliberately: the offline/unit and SQLite
-tests run with `python -m pytest -q tests` from `backend/`. Set
-`ADE_POSTGRES_TEST_URL` to a disposable PostgreSQL database to run real
-migration, concurrency, rollback, idempotency, and checkpoint-recreation
-tests with `python -m pytest -q tests/test_phase8_postgres.py`. Actual Docker
-execution, live GitHub integration, production deployment, and backup/restore
-remain unverified unless separately exercised; passing unit or PostgreSQL
-tests does not establish those claims.
+- An evaluation set of pull requests with known bugs, measuring bugs caught,
+  false alarms, and fixes that pass CI
+- One combined patch when review and CI find the same problem
+- A web interface for reading and approving fixes

@@ -148,6 +148,7 @@ class DefaultDeliverySpecialists:
         proposal: PatchProposal,
         approval_id: str,
         store: SqlAlchemyRepairStore | None,
+        organization_id: str,
     ) -> RepairApplicationResult:
         return await apply_approved_repair(
             github,

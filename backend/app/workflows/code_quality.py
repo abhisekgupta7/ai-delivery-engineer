@@ -10,6 +10,7 @@ from app.agents.code_quality.prompts import (
     build_code_quality_prompt_template,
 )
 from app.agents.code_quality.validator import validate_quality_findings
+from app.core.config import settings
 from app.integrations.gemini.client import GeminiClient
 from app.modules.code_quality.analyzer import analyze_code_quality
 from app.modules.code_quality.schemas import (
@@ -60,7 +61,7 @@ def build_code_quality_graph(
 ):
     policy = retry_policy or RetryPolicy(
         max_attempts=3,
-        timeout_seconds=60.0,
+        timeout_seconds=settings.operation_timeout_seconds,
         backoff_seconds=1.0,
     )
 

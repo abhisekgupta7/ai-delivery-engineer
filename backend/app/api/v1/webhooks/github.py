@@ -21,6 +21,7 @@ from app.modules.ci.delivery_store import get_webhook_delivery_store
 from app.modules.ci.events import parse_ci_webhook_event
 from app.modules.ci.schemas import CIEventDisposition, CIEventName
 from app.modules.platform_auth.store import get_platform_store
+from app.modules.repairs.schemas import FIX_BRANCH_PREFIX
 
 load_dotenv()
 
@@ -59,6 +60,157 @@ def get_object(value: object) -> dict:
     return value if isinstance(value, dict) else {}
 
 
+def _repair_options(branch: str | None) -> dict:
+    """Ask for a proposed patch, except on forks and our own fix branches."""
+    if (
+        not settings.auto_repair_enabled
+        or not branch
+        or branch.startswith(FIX_BRANCH_PREFIX)
+    ):
+        return {}
+    return {"run_repair": True, "target_ref": branch}
+
+
+async def _queue_delivery(
+    *,
+    event_name: str,
+    delivery_id: str,
+    action: str,
+    repository_id: int,
+    owner: str,
+    repo: str,
+    installation_id: int,
+    head_sha: str,
+    ignored: bool = False,
+    **workflow,
+) -> dict:
+    """Deduplicate a verified webhook and queue one delivery job for it."""
+
+    try:
+        store = get_webhook_delivery_store()
+        claimed = await asyncio.to_thread(
+            store.claim,
+            delivery_id,
+            event_name,
+            action,
+            f"github:{repository_id}",
+            head_sha,
+            settings.ci_delivery_lease_seconds,
+        )
+    except (RuntimeError, SQLAlchemyError) as exc:
+        logger.error(
+            "Could not claim GitHub delivery",
+            extra={
+                "delivery_id": delivery_id,
+                "event": event_name,
+                "error_category": exc.__class__.__name__,
+            },
+        )
+        raise HTTPException(
+            status_code=503,
+            detail="Webhook delivery deduplication is unavailable.",
+        ) from None
+
+    if not claimed:
+        logger.info(
+            "Duplicate GitHub delivery ignored",
+            extra={
+                "delivery_id": delivery_id,
+                "event": event_name,
+            },
+        )
+        return {
+            "status": "duplicate",
+            "delivery_id": delivery_id,
+        }
+
+    if ignored:
+        await asyncio.to_thread(store.finish, delivery_id, "ignored")
+        return {
+            "status": "ignored",
+            "delivery_id": delivery_id,
+        }
+
+    try:
+        platform_store = get_platform_store()
+        registration = await asyncio.to_thread(
+            platform_store.find_repository_by_github_id,
+            repository_id,
+        )
+        if registration is None:
+            await asyncio.to_thread(store.finish, delivery_id, "ignored")
+            return {
+                "status": "ignored",
+                "delivery_id": delivery_id,
+                "reason": "repository_not_registered",
+            }
+        organization_id, registered_installation_id, identity = registration
+        if (
+            registered_installation_id != installation_id
+            or identity != f"{owner}/{repo}".casefold()
+        ):
+            raise ValueError(
+                "Webhook repository does not match registered GitHub ownership."
+            )
+        request = DeliveryRequest(
+            organization_id=organization_id,
+            owner=owner,
+            repo=repo,
+            installation_id=installation_id,
+            source_commit_sha=head_sha,
+            **workflow,
+        )
+        job, _ = await asyncio.to_thread(
+            create_delivery_job,
+            request,
+            idempotency_key=delivery_id,
+            organization_id=organization_id,
+            created_by_issuer="github-webhook",
+            created_by_subject=str(installation_id),
+        )
+        await asyncio.to_thread(store.finish, delivery_id, "processed")
+        return {
+            "status": "queued",
+            "delivery_id": delivery_id,
+            "organization_id": organization_id,
+            "job_id": str(job.job_id),
+        }
+    except (
+        RuntimeError,
+        ValueError,
+        SQLAlchemyError,
+        DeliveryJobConflict,
+        DeliveryQuotaExceeded,
+    ) as exc:
+        try:
+            await asyncio.to_thread(
+                store.finish,
+                delivery_id,
+                "failed",
+                exc.__class__.__name__,
+            )
+        except (RuntimeError, SQLAlchemyError) as store_exc:
+            logger.error(
+                "Could not update failed GitHub delivery",
+                extra={
+                    "delivery_id": delivery_id,
+                    "error_category": store_exc.__class__.__name__,
+                },
+            )
+        logger.error(
+            "GitHub event processing failed",
+            extra={
+                "delivery_id": delivery_id,
+                "event": event_name,
+                "error_category": exc.__class__.__name__,
+            },
+        )
+        raise HTTPException(
+            status_code=503,
+            detail="Event could not be durably queued; delivery may be retried.",
+        ) from None
+
+
 async def _process_ci_delivery(
     event_name: str,
     delivery_id: str,
@@ -81,131 +233,25 @@ async def _process_ci_delivery(
             detail=str(exc),
         ) from exc
 
-    try:
-        store = get_webhook_delivery_store()
-        claimed = await asyncio.to_thread(
-            store.claim,
-            event.delivery_id,
-            event.event_name.value,
-            event.action,
-            f"github:{event.repository_id}",
-            event.head_sha,
-            settings.ci_delivery_lease_seconds,
-        )
-    except (RuntimeError, SQLAlchemyError) as exc:
-        logger.error(
-            "Could not claim GitHub CI delivery",
-            extra={
-                "delivery_id": delivery_id,
-                "event": event_name,
-                "error_category": exc.__class__.__name__,
-            },
-        )
-        raise HTTPException(
-            status_code=503,
-            detail="CI delivery deduplication is unavailable.",
-        ) from None
-
-    if not claimed:
-        logger.info(
-            "Duplicate GitHub CI delivery ignored",
-            extra={
-                "delivery_id": delivery_id,
-                "event": event_name,
-            },
-        )
-        return {
-            "status": "duplicate",
-            "delivery_id": delivery_id,
-        }
-
-    if event.disposition == CIEventDisposition.IGNORE:
-        await asyncio.to_thread(store.finish, delivery_id, "ignored")
-        return {
-            "status": "ignored",
-            "delivery_id": delivery_id,
-        }
-
-    try:
-        platform_store = get_platform_store()
-        registration = await asyncio.to_thread(
-            platform_store.find_repository_by_github_id,
-            event.repository_id,
-        )
-        if registration is None:
-            await asyncio.to_thread(store.finish, delivery_id, "ignored")
-            return {
-                "status": "ignored",
-                "delivery_id": delivery_id,
-                "reason": "repository_not_registered",
-            }
-        organization_id, installation_id, repository_identity = registration
-        expected_identity = (
-            f"{event.repository_owner}/{event.repository_name}"
-        ).casefold()
-        if (
-            installation_id != event.installation_id
-            or repository_identity != expected_identity
-        ):
-            raise ValueError(
-                "Webhook repository does not match registered GitHub ownership."
-            )
-        request = DeliveryRequest(
-            organization_id=organization_id,
-            owner=event.repository_owner,
-            repo=event.repository_name,
-            installation_id=event.installation_id,
-            source_commit_sha=event.head_sha,
-            ci_event=event,
-        )
-        await asyncio.to_thread(
-            create_delivery_job,
-            request,
-            idempotency_key=delivery_id,
-            organization_id=organization_id,
-            created_by_issuer="github-webhook",
-            created_by_subject=str(event.installation_id),
-        )
-        await asyncio.to_thread(store.finish, delivery_id, "processed")
-        return {
-            "status": "queued",
-            "delivery_id": delivery_id,
-            "organization_id": organization_id,
-        }
-    except (
-        RuntimeError,
-        ValueError,
-        SQLAlchemyError,
-        DeliveryJobConflict,
-        DeliveryQuotaExceeded,
-    ) as exc:
-        try:
-            await asyncio.to_thread(
-                store.finish,
-                delivery_id,
-                "failed",
-                exc.__class__.__name__,
-            )
-        except (RuntimeError, SQLAlchemyError) as store_exc:
-            logger.error(
-                "Could not update failed GitHub CI delivery",
-                extra={
-                    "delivery_id": delivery_id,
-                    "error_category": store_exc.__class__.__name__,
-                },
-            )
-        logger.error(
-            "GitHub CI event processing failed",
-            extra={
-                "delivery_id": delivery_id,
-                "event": event_name,
-                "error_category": exc.__class__.__name__,
-            },
-        )
-        raise HTTPException(
-            status_code=503,
-            detail="CI event could not be durably queued; delivery may be retried.",
-        ) from None
+    return await _queue_delivery(
+        event_name=event.event_name.value,
+        delivery_id=event.delivery_id,
+        action=event.action,
+        repository_id=event.repository_id,
+        owner=event.repository_owner,
+        repo=event.repository_name,
+        installation_id=event.installation_id,
+        head_sha=event.head_sha,
+        ignored=event.disposition == CIEventDisposition.IGNORE,
+        ci_event=event,
+        # One failed run also emits job and check events; repair it only once.
+        **_repair_options(
+            event.head_branch
+            if event.event_name == CIEventName.WORKFLOW_RUN
+            and event.conclusion == "failure"
+            else None
+        ),
+    )
 
 
 @router.post("/github")
@@ -312,9 +358,10 @@ async def github_webhook(
         head_ref = head.get("ref")
         base_ref = base.get("ref")
 
-        # Validate the fields needed for future PR processing.
         if (
-            not isinstance(repository_id, int)
+            not isinstance(repository_name, str)
+            or repository_name.count("/") != 1
+            or not isinstance(repository_id, int)
             or not isinstance(installation_id, int)
             or not isinstance(pr_number, int)
             or not isinstance(head_sha, str)
@@ -346,16 +393,28 @@ async def github_webhook(
             x_github_delivery,
         )
 
-        # Next step: persist this event and enqueue a review job.
-        return {
-            "message": "Pull Request event accepted",
-            "event": x_github_event,
-            "action": action,
-            "repository": repository_name,
-            "pr_number": pr_number,
-            "head_sha": head_sha,
-            "delivery_id": x_github_delivery,
-        }
+        owner, repo = repository_name.split("/")
+        same_repository = (
+            get_object(head.get("repo")).get("id") == repository_id
+        )
+        result = await _queue_delivery(
+            event_name=x_github_event,
+            delivery_id=x_github_delivery,
+            action=action,
+            repository_id=repository_id,
+            owner=owner,
+            repo=repo,
+            installation_id=installation_id,
+            head_sha=head_sha,
+            ignored=(
+                not settings.review_enabled
+                or (same_repository and head_ref.startswith(FIX_BRANCH_PREFIX))
+            ),
+            pull_number=pr_number,
+            run_review=True,
+            **_repair_options(head_ref if same_repository else None),
+        )
+        return {**result, "pr_number": pr_number, "head_sha": head_sha}
 
     # 8. Other valid GitHub events are acknowledged but not processed.
     logger.info(

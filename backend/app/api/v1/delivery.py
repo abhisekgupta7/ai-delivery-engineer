@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from uuid import UUID
 
@@ -5,6 +6,8 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Response
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.api.v1.dependencies import current_organization, current_principal, require_roles
+from app.integrations.github.auth import get_installation_access_token
+from app.integrations.github.client import GitHubAPIError, GitHubClient
 from app.modules.delivery.schemas import DeliveryJob, DeliveryRequest
 from app.modules.delivery.service import (
     DeliveryJobNotFound,
@@ -26,6 +29,11 @@ from app.modules.platform_auth.store import (
     PlatformAuthorizationError,
     get_platform_store,
 )
+from app.modules.repairs.publisher import publish_approved_fix
+from app.modules.repairs.schemas import PublishedFix, RepairApprovalKind
+from app.modules.repairs.service import record_human_approval
+from app.modules.repairs.store import RepairApprovalError
+from app.modules.repairs.validation import RepairValidationError
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -238,4 +246,86 @@ def request_delivery_cancellation(
         raise HTTPException(
             status_code=503,
             detail="Persistent delivery storage is unavailable.",
+        ) from None
+
+
+@router.post("/jobs/{job_id}/publish-fix", response_model=PublishedFix)
+async def publish_fix(
+    job_id: UUID,
+    principal: AuthenticatedPrincipal = Depends(current_principal),
+    organization: OrganizationContext = Depends(current_organization),
+) -> PublishedFix:
+    """Approve a job's proposed patch and open it as a GitHub pull request."""
+    require_roles(
+        organization,
+        OrganizationRole.OWNER,
+        OrganizationRole.ADMIN,
+    )
+    organization_id = organization.organization_id
+    try:
+        job = await asyncio.to_thread(
+            get_delivery_job,
+            job_id,
+            organization_id=organization_id,
+        )
+        proposal = job.report.patch_proposal if job.report else None
+        if proposal is None:
+            raise HTTPException(
+                status_code=409,
+                detail="This delivery job has no proposed fix.",
+            )
+        installation_id = await asyncio.to_thread(
+            get_platform_store().require_repository,
+            organization_id,
+            proposal.repository.casefold(),
+        )
+        approval = await asyncio.to_thread(
+            record_human_approval,
+            proposal,
+            principal=principal,
+            approval_kind=RepairApprovalKind.PUBLISH_GITHUB_PR,
+            organization_id=organization_id,
+        )
+        token = await get_installation_access_token(installation_id)
+        async with GitHubClient(access_token=token["token"]) as github:
+            return await publish_approved_fix(
+                github,
+                proposal,
+                str(approval.approval_id),
+                organization_id=organization_id,
+            )
+    except DeliveryJobNotFound:
+        raise HTTPException(
+            status_code=404,
+            detail="Delivery job not found.",
+        ) from None
+    except PlatformAuthorizationError:
+        raise HTTPException(
+            status_code=403,
+            detail="Repository is not registered to this organization.",
+        ) from None
+    except (RepairApprovalError, RepairValidationError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+    except GitHubAPIError as exc:
+        logger.error(
+            "Fix publication failed",
+            extra={"job_id": str(job_id), "status_code": exc.status_code},
+        )
+        raise HTTPException(
+            status_code=502,
+            detail=(
+                "The GitHub App needs write access to Contents and Pull "
+                "requests."
+                if exc.status_code == 403
+                else str(exc)
+            ),
+        ) from None
+    except (RuntimeError, SQLAlchemyError) as exc:
+        logger.error(
+            "Fix publication unavailable",
+            extra={"error_category": exc.__class__.__name__},
+        )
+        raise HTTPException(
+            status_code=503,
+            detail="Fix publication is unavailable.",
         ) from None

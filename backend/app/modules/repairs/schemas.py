@@ -16,6 +16,7 @@ from app.modules.reviews.schemas import ReviewReport
 
 _COMMIT_SHA = re.compile(r"(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})\Z")
 _GIT_BLOB_SHA = re.compile(r"[0-9a-fA-F]{40}\Z")
+FIX_BRANCH_PREFIX = "ai-fix/"
 _WINDOWS_RESERVED_NAMES = {
     "con",
     "prn",
@@ -334,6 +335,17 @@ class RepairApplicationResult(BaseModel):
     workspace_id: str | None = None
     workspace_path: str | None = None
     changed_paths: list[str] = Field(default_factory=list)
+
+
+class PublishedFix(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    proposal_digest: str
+    branch: str
+    target_ref: str
+    pull_number: int
+    url: str
+    created: bool
 
 
 class RepairApproval(BaseModel):

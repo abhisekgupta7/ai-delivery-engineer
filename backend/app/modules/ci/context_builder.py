@@ -35,6 +35,7 @@ _MAX_LOG_ARCHIVE_ENTRIES = 1000
 _MAX_LINKED_RUNS = 10
 _MAX_FAILED_JOBS = 50
 _MAX_LOG_JOBS = 3
+_LOG_TIMESTAMP = re.compile(r"^\ufeff?\d{4}-\d\d-\d\dT[\d:.]+Z ?", re.M)
 _RUN_URL_PATTERN = re.compile(r"/actions/runs/(\d+)(?:/job/(\d+))?")
 
 
@@ -74,11 +75,37 @@ def _failed_steps(job: dict[str, Any]) -> list[CIWorkflowStep]:
     return result
 
 
+def _extract_plain_log_text(
+    raw: bytes,
+    failed_steps: list[CIWorkflowStep],
+    max_chars: int,
+) -> tuple[str, bool, str]:
+    """Return the failed part of a job log, keeping the end if it is long."""
+    text = _LOG_TIMESTAMP.sub("", raw.decode("utf-8", errors="replace"))
+    lines = text.splitlines()
+    errors = [
+        index for index, line in enumerate(lines)
+        if line.startswith("##[error]")
+    ]
+    if errors:
+        # Later lines are cleanup steps.
+        lines = lines[:errors[-1] + 1]
+    headers = {f"##[group]{step.name}" for step in failed_steps}
+    starts = [index for index, line in enumerate(lines) if line in headers]
+    if starts:
+        lines = lines[starts[0]:]
+    excerpt = redact_secrets("\n".join(lines))
+    return excerpt[-max_chars:], len(excerpt) > max_chars, "available"
+
+
 def _extract_log_text(
     archive: bytes,
     failed_steps: list[CIWorkflowStep],
     max_chars: int,
 ) -> tuple[str, bool, str]:
+    # GitHub serves a single job's log as text and a whole run's as a zip.
+    if not archive.startswith(b"PK"):
+        return _extract_plain_log_text(archive, failed_steps, max_chars)
     try:
         with zipfile.ZipFile(io.BytesIO(archive)) as zipped:
             failed_numbers = {

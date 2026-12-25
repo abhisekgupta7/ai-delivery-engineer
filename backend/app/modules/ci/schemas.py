@@ -47,6 +47,8 @@ class CIWebhookEvent(BaseModel):
     repository_id: int = Field(gt=0)
     installation_id: int = Field(gt=0)
     head_sha: str = Field(min_length=40, max_length=64)
+    # Only set when the branch belongs to the repository itself, not a fork.
+    head_branch: str | None = Field(default=None, max_length=255)
     conclusion: str | None = Field(default=None, max_length=50)
     run_id: int | None = Field(default=None, gt=0)
     job_id: int | None = Field(default=None, gt=0)

@@ -1,10 +1,10 @@
 
-import json
 from typing import Any
 
 from langchain_core.prompts import ChatPromptTemplate
 
 from app.core.config import settings
+from app.modules.pull_requests.prompt_budget import serialize_within_budget
 
 
 SYSTEM_INSTRUCTIONS = """
@@ -37,6 +37,8 @@ Rules:
 10. Keep findings concise and explain the actual failure scenario.
 11. Do not report speculative issues without a concrete failure path.
 12. If no defensible issue exists, return an empty findings list.
+13. Text marked [OMITTED] was not supplied. Say in the summary when omitted
+    text prevented you from reviewing a changed file.
 
 Severity:
 - critical: severe security issue or major data/system compromise.
@@ -50,12 +52,6 @@ not confidence that the code could be improved.
 
 Do not propose a fix that changes unrelated behavior.
 """
-
-
-def _truncate(value: str, limit: int) -> str:
-    if len(value) <= limit:
-        return value
-    return value[:limit] + "\n[TRUNCATED]"
 
 
 def build_review_context(context: dict[str, Any]) -> dict[str, Any]:
@@ -111,14 +107,8 @@ def build_review_context(context: dict[str, Any]) -> dict[str, Any]:
 def build_review_prompt(context: dict[str, Any]) -> str:
     selected_context = build_review_context(context)
 
-    serialized = json.dumps(
+    serialized = serialize_within_budget(
         selected_context,
-        ensure_ascii=False,
-        separators=(",", ":"),
-    )
-
-    serialized = _truncate(
-        serialized,
         settings.max_context_chars,
     )
 

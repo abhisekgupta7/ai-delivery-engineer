@@ -285,6 +285,7 @@ def test_ci_webhook_deduplicates_signed_deliveries(monkeypatch):
         "settings",
         SimpleNamespace(
             ci_diagnosis_enabled=True,
+            auto_repair_enabled=True,
             ci_delivery_lease_seconds=300,
         ),
     )
@@ -340,6 +341,7 @@ def test_failed_ci_webhook_durably_queues_once_without_running_ai(monkeypatch):
         "settings",
         SimpleNamespace(
             ci_diagnosis_enabled=True,
+            auto_repair_enabled=True,
             ci_delivery_lease_seconds=300,
         ),
     )
@@ -377,7 +379,7 @@ def test_failed_ci_webhook_durably_queues_once_without_running_ai(monkeypatch):
         assert idempotency_key == "delivery-fail"
         assert created_by_issuer == "github-webhook"
         assert created_by_subject == "456"
-        return object(), False
+        return SimpleNamespace(job_id="job-1"), False
 
     monkeypatch.setattr(
         webhook,
@@ -395,9 +397,8 @@ def test_failed_ci_webhook_durably_queues_once_without_running_ai(monkeypatch):
     assert calls == 1
 
 
-def test_existing_pull_request_webhook_path_is_unchanged(monkeypatch):
-    monkeypatch.setattr(webhook, "WEBHOOK_SECRET", "webhook-secret")
-    payload = {
+def _pull_request_payload():
+    return {
         "action": "opened",
         "repository": {
             "id": 123,
@@ -406,19 +407,150 @@ def test_existing_pull_request_webhook_path_is_unchanged(monkeypatch):
         "installation": {"id": 456},
         "pull_request": {
             "number": 7,
-            "head": {"sha": HEAD_SHA, "ref": "feature"},
+            "head": {
+                "sha": HEAD_SHA,
+                "ref": "feature",
+                "repo": {"id": 123},
+            },
             "base": {"ref": "main"},
             "user": {"login": "user"},
         },
     }
+
+
+def _setup_pull_request_webhook(
+    monkeypatch,
+    *,
+    registration=(
+        "00000000-0000-4000-8000-000000000001",
+        456,
+        "example/sample",
+    ),
+    review_enabled=True,
+):
+    monkeypatch.setattr(webhook, "WEBHOOK_SECRET", "webhook-secret")
+    monkeypatch.setattr(
+        webhook,
+        "settings",
+        SimpleNamespace(
+            review_enabled=review_enabled,
+            auto_repair_enabled=True,
+            ci_delivery_lease_seconds=300,
+        ),
+    )
+    store = InMemoryWebhookDeliveryStore()
+    monkeypatch.setattr(webhook, "get_webhook_delivery_store", lambda: store)
+    monkeypatch.setattr(
+        webhook,
+        "get_platform_store",
+        lambda: SimpleNamespace(
+            find_repository_by_github_id=lambda _: registration,
+        ),
+    )
+    requests = []
+
+    def create_job(request, **_):
+        requests.append(request)
+        return SimpleNamespace(job_id=request.delivery_id), False
+
+    monkeypatch.setattr(webhook, "create_delivery_job", create_job)
+    return requests
+
+
+def test_pull_request_webhook_queues_one_review_job(monkeypatch):
+    requests = _setup_pull_request_webhook(monkeypatch)
+    client = TestClient(app)
+    payload = _pull_request_payload()
+    first = _post_webhook(client, "pull_request", payload, "delivery-pr")
+    second = _post_webhook(client, "pull_request", payload, "delivery-pr")
+
+    assert first.status_code == 200
+    assert first.json()["status"] == "queued"
+    assert second.json()["status"] == "duplicate"
+    assert len(requests) == 1
+    assert first.json()["job_id"] == str(requests[0].delivery_id)
+    assert requests[0].run_review
+    assert requests[0].pull_number == 7
+    assert requests[0].source_commit_sha == HEAD_SHA
+
+
+@pytest.mark.parametrize("ref, repo_id, status, repairs", [
+    ("feature", 123, "queued", True),
+    ("feature", 999, "queued", False),
+    ("ai-fix/abc", 123, "ignored", None),
+])
+def test_pull_request_repair_skips_forks_and_fix_branches(
+    monkeypatch,
+    ref,
+    repo_id,
+    status,
+    repairs,
+):
+    requests = _setup_pull_request_webhook(monkeypatch)
+    payload = _pull_request_payload()
+    payload["pull_request"]["head"].update(ref=ref, repo={"id": repo_id})
+    response = _post_webhook(
+        TestClient(app), "pull_request", payload, "delivery-pr",
+    )
+    assert response.json()["status"] == status
+    assert [item.run_repair for item in requests] == (
+        [] if repairs is None else [repairs]
+    )
+
+
+@pytest.mark.parametrize("event_name, branch, repo_id, repairs", [
+    ("workflow_run", "feature", 123, True),
+    ("workflow_run", "feature", 999, False),
+    ("workflow_run", "ai-fix/abc", 123, False),
+    ("workflow_job", "feature", 123, False),
+])
+def test_ci_failure_repair_is_requested_once_and_never_for_forks(
+    monkeypatch,
+    event_name,
+    branch,
+    repo_id,
+    repairs,
+):
+    requests = _setup_pull_request_webhook(monkeypatch)
+    webhook.settings.ci_diagnosis_enabled = True
+    payload = _payload(event_name)
+    payload[event_name].update(
+        head_branch=branch,
+        head_repository={"id": repo_id},
+    )
+    response = _post_webhook(
+        TestClient(app), event_name, payload, "delivery-ci",
+    )
+    assert response.json()["status"] == "queued"
+    assert requests[0].run_repair is repairs
+    assert requests[0].target_ref == (branch if repairs else None)
+
+
+@pytest.mark.parametrize("overrides, status_code, status", [
+    ({"registration": None}, 200, "ignored"),
+    ({"review_enabled": False}, 200, "ignored"),
+    (
+        {"registration": ("org", 999, "example/sample")},
+        503,
+        None,
+    ),
+])
+def test_pull_request_webhook_does_not_queue_ineligible_events(
+    monkeypatch,
+    overrides,
+    status_code,
+    status,
+):
+    requests = _setup_pull_request_webhook(monkeypatch, **overrides)
     response = _post_webhook(
         TestClient(app),
         "pull_request",
-        payload,
+        _pull_request_payload(),
         "delivery-pr",
     )
-    assert response.status_code == 200
-    assert response.json()["message"] == "Pull Request event accepted"
+    assert response.status_code == status_code
+    assert response.json().get("status") == status
+    assert requests == []
 
 
 def test_redaction_covers_common_credentials_and_truncates_after_redacting():
