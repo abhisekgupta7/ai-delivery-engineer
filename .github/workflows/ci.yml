@@ -53,4 +53,32 @@ jobs:
         with:
           node-version: 24
       - run: pip install -r requirements-dev.txt
+      # Includes the whole product: webhook, worker, approval, fix pull request.
       - run: pytest
+
+  # The container that gets deployed must start and find all its settings.
+  container:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t backend backend
+      - name: Start it with an empty database
+        env:
+          REPOSITORY_INTELLIGENCE_DATABASE_URL: postgresql+psycopg://ade:ade-ci-only@localhost:5432/ade
+        run: |
+          docker run -d --name db --network host \
+            -e POSTGRES_USER=ade -e POSTGRES_PASSWORD=ade-ci-only postgres:17-alpine
+          timeout 60 sh -c 'until docker exec db pg_isready -h localhost -U ade; do sleep 1; done'
+          docker run --rm --network host \
+            -e REPOSITORY_INTELLIGENCE_DATABASE_URL backend alembic upgrade head
+          GITHUB_PRIVATE_KEY="$(openssl genrsa 2048)"
+          export GITHUB_PRIVATE_KEY
+          docker run -d --name app --network host \
+            -e REPOSITORY_INTELLIGENCE_DATABASE_URL -e GITHUB_PRIVATE_KEY \
+            -e GITHUB_APP_ID=1 -e GITHUB_WEBHOOK_SECRET=ci -e GEMINI_API_KEY=ci \
+            -e OIDC_ISSUER=https://issuer.example/ -e OIDC_AUDIENCE=ci \
+            -e OIDC_JWKS_URL=https://issuer.example/jwks backend
+          timeout 60 sh -c 'until curl -sf localhost:8000/ready; do sleep 1; done'
+      - name: Show the logs
+        if: failure()
+        run: docker logs app

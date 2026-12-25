@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 
 from app import main
 from app.integrations.gemini.client import provider_schema
+from app.integrations.github.auth import get_private_key
 from app.integrations.github.client import (
     GitHubAPIError,
     GitHubClient,
@@ -34,6 +35,42 @@ def test_metrics_reports_delivery_gauges(monkeypatch):
     response = TestClient(main.app).get("/metrics")
     assert response.status_code == 200
     assert "ade_delivery_queue_depth 3" in response.text
+
+
+def test_metrics_need_the_token_once_one_is_set(monkeypatch):
+    monkeypatch.setenv("METRICS_TOKEN", "metrics-secret")
+    monkeypatch.setattr(main, "get_delivery_store", lambda: SimpleNamespace(
+        operational_metrics=lambda: dict.fromkeys((
+            "queue_depth",
+            "active_leases",
+            "failures_24h",
+            "oldest_pending_seconds",
+        ), 0),
+    ))
+    client = TestClient(main.app)
+    for value, status in (
+        (None, 401),
+        ("Bearer wrong", 401),
+        ("Bearer metrics-secret", 200),
+    ):
+        headers = {"Authorization": value} if value else {}
+        assert client.get("/metrics", headers=headers).status_code == status
+
+
+@pytest.mark.parametrize("stored", [
+    "-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----\n",
+    r"-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----",
+])
+def test_github_key_can_come_from_a_variable(monkeypatch, stored):
+    monkeypatch.setenv("GITHUB_APP_ID", "1")
+    monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "secret")
+    monkeypatch.setenv("GITHUB_PRIVATE_KEY", stored)
+    monkeypatch.setenv("GITHUB_PRIVATE_KEY_PATH", "missing.pem")
+    assert get_private_key().splitlines()[1] == "abc"
+    assert main._github_configuration_ready()
+
+    monkeypatch.delenv("GITHUB_PRIVATE_KEY")
+    assert not main._github_configuration_ready()
 
 
 @pytest.mark.parametrize("image, docker, expected", [

@@ -1,0 +1,67 @@
+# Measures the real AI on pull requests with known bugs. The scores appear on
+# the run's summary page. Needs a repository secret named GEMINI_API_KEY.
+name: AI evaluation
+
+on:
+  workflow_dispatch:
+    inputs:
+      runs:
+        description: Reviews per pull request. One pass makes about 90 requests.
+        default: "1"
+        type: choice
+        options: ["1", "2", "3"]
+  schedule:
+    - cron: "0 9 * * 1"
+
+permissions:
+  contents: read
+
+# Two evaluations at once would exceed the per-minute limit.
+concurrency: ai-evaluation
+
+jobs:
+  measure:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      GEMINI_MODEL: gemini-3.5-flash-lite
+      RUNS: ${{ inputs.runs || '1' }}
+    steps:
+      - name: Check that the key is set
+        working-directory: .
+        run: |
+          if [ -z "$GEMINI_API_KEY" ]; then
+            echo "::error::Add a repository secret named GEMINI_API_KEY."
+            exit 1
+          fi
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: pip install -r requirements.txt
+      - run: rm -rf evals/results
+      - name: Pull requests kept aside from tuning, review only
+        run: >-
+          python -m evals.run_suite --set held-out --review-only --runs "$RUNS"
+          --requests-per-minute 13 --fail-under 85
+      - name: First set, review and repair
+        if: success() || failure()
+        run: >-
+          python -m evals.run_suite --set first --runs "$RUNS"
+          --requests-per-minute 13 --fail-under 85
+      - name: Show the scores
+        if: always()
+        run: cat evals/results/*.md >> "$GITHUB_STEP_SUMMARY" || echo "No complete run." >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: evaluation-reports
+          path: backend/evals/results/

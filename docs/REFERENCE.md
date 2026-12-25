@@ -367,6 +367,9 @@ placeholder credentials.
 
 `/health` is a liveness endpoint; `/ready` checks configured dependencies and,
 only when a `VERIFICATION_*_IMAGE` is set, the verification runtime; `/metrics` exposes process-local Prometheus metrics.
+Set `METRICS_TOKEN` to require it as a bearer token on `/metrics`. The GitHub App
+key is read from `GITHUB_PRIVATE_KEY`, or else from the file at
+`GITHUB_PRIVATE_KEY_PATH`.
 Metrics are not a durable monitoring backend and must be scraped and protected
 by deployment infrastructure. Configure rate limits, secure TLS termination,
 network policy, secret rotation, PostgreSQL backups, and monitoring before
