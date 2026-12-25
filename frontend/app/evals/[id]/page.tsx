@@ -2,12 +2,25 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { Diff } from "@/components/diff";
-import { evalReport, type EvalCase, type EvalRun } from "@/lib/evals";
+import {
+  describeRuns,
+  evalReport,
+  type EvalCase,
+  type EvalRun,
+} from "@/lib/evals";
 
 const fixResults: Record<string, string> = {
   passed: "The patch passes the hidden test.",
   failed: "The patch does not pass the hidden test.",
   not_generated: "No valid patch was produced.",
+};
+
+const dropReasons: Record<string, string> = {
+  file_not_changed: "it pointed to a file the pull request did not change",
+  below_confidence_threshold: "the AI was not confident enough",
+  line_not_added_in_diff: "its quote was not on a changed line",
+  evidence_does_not_match_source: "its quote was not in the code",
+  duplicate: "it repeated another finding",
 };
 
 export function generateStaticParams() {
@@ -29,16 +42,16 @@ export async function generateMetadata({
 
 function RunResult({ run, number }: { run: EvalRun; number: number }) {
   return (
-    <section className="mt-12">
-      <h2 className="font-serif text-3xl">Review {number}</h2>
+    <section className="mt-10">
+      <h3 className="font-serif text-2xl">Review {number}</h3>
       {run.error && <p className="mt-4">The review failed: {run.error}</p>}
       {!run.error && run.findings.length === 0 && (
-        <p className="mt-4">The AI reported no problems.</p>
+        <p className="mt-4">No problems were reported.</p>
       )}
       <ul>
         {run.findings.map((finding, index) => (
           <li key={index} className="border-b border-rule py-5">
-            <h3 className="font-medium">{finding.title}</h3>
+            <h4 className="font-medium">{finding.title}</h4>
             <p className="mt-1 text-sm text-muted">
               {finding.file}, line {finding.line}
               {run.extra.includes(index) && ". Counted as a false alarm"}
@@ -47,7 +60,15 @@ function RunResult({ run, number }: { run: EvalRun; number: number }) {
           </li>
         ))}
       </ul>
-      {run.fix && <p className="mt-6">{fixResults[run.fix]}</p>}
+      {Object.entries(run.rejected).map(([reason, count]) => (
+        <p key={reason} className="mt-4 text-muted">
+          The app dropped {count} {count === 1 ? "finding" : "findings"}:{" "}
+          {dropReasons[reason] ?? reason.replaceAll("_", " ")}.
+        </p>
+      ))}
+      {run.fix && run.fix !== "not_run" && (
+        <p className="mt-6">{fixResults[run.fix]}</p>
+      )}
       {run.fix_diff && (
         <div className="mt-4">
           <Diff path="Proposed patch" patch={run.fix_diff} />
@@ -97,12 +118,25 @@ export default async function EvalCasePage({
         ))}
       </div>
 
-      {item.runs.length === 0 && (
-        <p className="mt-12">No review of this pull request is published yet.</p>
-      )}
-      {item.runs.map((run, index) => (
-        <RunResult key={index} run={run} number={index + 1} />
-      ))}
+      <section className="mt-16">
+        <h2 className="font-serif text-3xl">What the AI said</h2>
+        <p className="mt-2 text-muted">{describeRuns(item, item.runs.after)}</p>
+        {item.runs.after.map((run, index) => (
+          <RunResult key={index} run={run} number={index + 1} />
+        ))}
+      </section>
+
+      <details className="mt-16 border-t border-rule pt-6">
+        <summary className="cursor-pointer font-serif text-2xl">
+          Before the accuracy changes
+        </summary>
+        <p className="mt-2 text-muted">
+          {describeRuns(item, item.runs.before)}
+        </p>
+        {item.runs.before.map((run, index) => (
+          <RunResult key={index} run={run} number={index + 1} />
+        ))}
+      </details>
     </div>
   );
 }

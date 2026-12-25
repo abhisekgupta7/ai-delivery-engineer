@@ -1,0 +1,18 @@
+{
+  "id": "held-ts-month-index",
+  "repository": "storefront",
+  "held_out": true,
+  "kind": "bug",
+  "title": "Filter orders by month",
+  "description": "The order history page can now show a single month.",
+  "bugs": [
+    {
+      "summary": "Date.UTC counts months from 0, so March becomes April.",
+      "category": "correctness",
+      "file": "src/months.ts",
+      "lines": [
+        "return new Date(Date.UTC(year, number, 1));"
+      ]
+    }
+  ]
+}

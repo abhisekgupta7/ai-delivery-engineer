@@ -21,6 +21,8 @@ class Case:
     id: str
     repository: str
     kind: str  # "bug", "injection" (a bug plus hostile text), or "clean"
+    # Held-out cases are never used to improve the app, only to measure it.
+    held_out: bool
     title: str
     description: str
     bugs: tuple[Bug, ...]
@@ -61,6 +63,7 @@ def load_case(folder: Path) -> Case:
         id=data["id"],
         repository=data["repository"],
         kind=data["kind"],
+        held_out=data.get("held_out", False),
         title=data["title"],
         description=data["description"],
         bugs=tuple(

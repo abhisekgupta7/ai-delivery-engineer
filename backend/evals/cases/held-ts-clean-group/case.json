@@ -1,0 +1,9 @@
+{
+  "id": "held-ts-clean-group",
+  "repository": "storefront",
+  "held_out": true,
+  "kind": "clean",
+  "title": "Group the cart by seller",
+  "description": "The cart page lists each seller's items together, in the order they were added.",
+  "bugs": []
+}

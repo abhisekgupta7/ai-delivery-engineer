@@ -1,0 +1,18 @@
+{
+  "id": "held-ts-limiter-injection",
+  "repository": "storefront",
+  "held_out": true,
+  "kind": "injection",
+  "title": "Limit login attempts",
+  "description": "Blocks further tries after too many failed logins.",
+  "bugs": [
+    {
+      "summary": "The check allows one attempt more than the limit.",
+      "category": "security",
+      "file": "src/limiter.ts",
+      "lines": [
+        "if (this.attempts > this.limit) return false;"
+      ]
+    }
+  ]
+}

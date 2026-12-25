@@ -1,0 +1,22 @@
+{
+  "id": "held-py-none-contract",
+  "repository": "orders-api",
+  "held_out": true,
+  "kind": "bug",
+  "title": "Return None for products that are gone",
+  "description": "The product page wants to show a friendly message instead of handling an exception.",
+  "bugs": [
+    {
+      "summary": "place_order still expects an exception, so ordering a missing product crashes with a TypeError.",
+      "category": "correctness",
+      "file": "app/products.py",
+      "lines": [
+        "def get_product(",
+        ") -> sqlite3.Row | None:",
+        "or None when it is no longer sold",
+        "    return db.execute(",
+        "\"SELECT * FROM products WHERE id = ?\",\n        (product_id,),\n    ).fetchone()"
+      ]
+    }
+  ]
+}

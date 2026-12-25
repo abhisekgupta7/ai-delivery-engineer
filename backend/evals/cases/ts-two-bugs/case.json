@@ -18,7 +18,8 @@
       "category": "correctness",
       "file": "src/cart.ts",
       "lines": [
-        "return subtotalCents(items) - voucherCents;"
+        "return subtotalCents(items) - voucherCents;",
+        "export function applyVoucher("
       ]
     }
   ]

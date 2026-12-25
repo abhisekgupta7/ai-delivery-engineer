@@ -1,0 +1,19 @@
+{
+  "id": "held-ts-foreach-async",
+  "repository": "storefront",
+  "held_out": true,
+  "kind": "bug",
+  "title": "Reserve cart items before payment",
+  "description": "Holds the stock so shoppers can't lose items while they pay.",
+  "bugs": [
+    {
+      "summary": "forEach ignores the promises, so payment starts before items are held and failures are lost.",
+      "category": "reliability",
+      "file": "src/reserve.ts",
+      "lines": [
+        "items.forEach(async (item) => {",
+        "await reserve(item.sku, item.quantity);"
+      ]
+    }
+  ]
+}

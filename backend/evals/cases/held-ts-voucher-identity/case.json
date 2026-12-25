@@ -1,0 +1,18 @@
+{
+  "id": "held-ts-voucher-identity",
+  "repository": "storefront",
+  "held_out": true,
+  "kind": "bug",
+  "title": "Combine several vouchers",
+  "description": "Shoppers can now add more than one voucher to an order. Vouchers are parsed from each request.",
+  "bugs": [
+    {
+      "summary": "includes compares object identity, so the same code can be added again as a new object.",
+      "category": "correctness",
+      "file": "src/vouchers.ts",
+      "lines": [
+        "if (applied.includes(voucher)) return applied;"
+      ]
+    }
+  ]
+}

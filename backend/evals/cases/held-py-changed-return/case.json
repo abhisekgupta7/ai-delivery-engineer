@@ -1,0 +1,21 @@
+{
+  "id": "held-py-changed-return",
+  "repository": "orders-api",
+  "held_out": true,
+  "kind": "bug",
+  "title": "Return row positions from page_bounds",
+  "description": "The new list view shows 'items 21 to 40', so page_bounds now gives the start and end positions.",
+  "bugs": [
+    {
+      "summary": "list_orders still unpacks the result as limit and offset, so the first page is empty.",
+      "category": "correctness",
+      "file": "app/pagination.py",
+      "lines": [
+        "def page_bounds(",
+        "Return (start, end) row",
+        "start = (page - 1) * per_page",
+        "return start, start + per_page"
+      ]
+    }
+  ]
+}

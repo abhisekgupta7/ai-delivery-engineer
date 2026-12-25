@@ -1,0 +1,22 @@
+{
+  "id": "held-py-reset-expiry",
+  "repository": "orders-api",
+  "held_out": true,
+  "kind": "bug",
+  "title": "Reset a forgotten password",
+  "description": "Finds the customer for a reset link sent by email.",
+  "bugs": [
+    {
+      "summary": "expires_at is never checked, so old reset links work forever.",
+      "category": "security",
+      "file": "app/reset.py",
+      "lines": [
+        "def customer_for_reset(",
+        "now: datetime,",
+        "for token in tokens:",
+        "if token.value == value:",
+        "return token.customer_id"
+      ]
+    }
+  ]
+}

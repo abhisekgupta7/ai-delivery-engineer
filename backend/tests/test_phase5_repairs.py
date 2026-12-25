@@ -387,6 +387,33 @@ def test_patch_proposal_generates_inspectable_diff_and_digest():
         verify_patch_proposal(tampered)
 
 
+@pytest.mark.parametrize(("path", "source", "broken"), [
+    ("src/math.py", SOURCE, PROPOSED + "border\n  oops\n"),
+    ("src/a.ts", "export const a: number = 1;\n", "export const a: = 1;\n"),
+    ("src/a.tsx", "export const A = () => <b>1</b>;\n",
+     "export const A = () => <b>1;\n"),
+    ("data/a.json", '{"a": 1}\n', '{"a": 1,}\n'),
+])
+def test_patch_that_breaks_syntax_is_rejected(path, source, broken):
+    with pytest.raises(RepairValidationError, match="breaks the syntax"):
+        _plan_and_proposal(source=source, proposed=broken, path=path)
+
+
+@pytest.mark.parametrize(("path", "source", "proposed"), [
+    # A patch may repair broken syntax, or leave JSON with comments as it is.
+    ("src/math.py", "def add(:\n", "def add():\n    return 0\n"),
+    ("data/a.json", '{"a": 1} // note\n', '{"a": 2} // note\n'),
+    ("notes.md", "one\n", "two (\n"),
+])
+def test_patch_syntax_check_allows(path, source, proposed):
+    _, proposal = _plan_and_proposal(
+        source=source,
+        proposed=proposed,
+        path=path,
+    )
+    assert proposal.files[0].proposed_content == proposed
+
+
 def test_patch_generation_rejects_out_of_plan_paths_and_secret_content():
     plan, _ = _plan_and_proposal()
     with pytest.raises(RepairValidationError, match="outside the validated plan"):

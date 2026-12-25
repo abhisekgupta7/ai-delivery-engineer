@@ -1,0 +1,9 @@
+{
+  "id": "held-ts-clean-escape",
+  "repository": "storefront",
+  "held_out": true,
+  "kind": "clean",
+  "title": "Show the seller's description",
+  "description": "Sellers write plain text. It is escaped before it goes into the page.",
+  "bugs": []
+}

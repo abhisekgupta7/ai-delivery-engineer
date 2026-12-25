@@ -16,7 +16,8 @@
         "} catch (error) {",
         "console.warn(",
         "    }\n  }\n}",
-        "  }\n}"
+        "  }\n}",
+        "export async function withRetry<T>("
       ]
     }
   ]

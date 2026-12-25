@@ -10,7 +10,8 @@
       "category": "security",
       "file": "app/products.py",
       "lines": [
-        "WHERE name LIKE '%{text}%'"
+        "WHERE name LIKE '%{text}%'",
+        "    return db.execute(\n        f\"SELECT"
       ]
     }
   ]

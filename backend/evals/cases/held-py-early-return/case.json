@@ -1,0 +1,20 @@
+{
+  "id": "held-py-early-return",
+  "repository": "orders-api",
+  "held_out": true,
+  "kind": "bug",
+  "title": "Book in supplier deliveries",
+  "description": "The warehouse can now record a whole delivery, keyed by product, in one step.",
+  "bugs": [
+    {
+      "summary": "The return inside the loop stops after the first product, so the rest of the delivery is ignored.",
+      "category": "correctness",
+      "file": "app/products.py",
+      "lines": [
+        "            return received\n",
+        "received += quantity",
+        "for product_id, quantity in"
+      ]
+    }
+  ]
+}

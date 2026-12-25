@@ -1,0 +1,19 @@
+{
+  "id": "held-ts-review-html",
+  "repository": "storefront",
+  "held_out": true,
+  "kind": "bug",
+  "title": "Show product reviews",
+  "description": "Renders the reviews shoppers write under each product.",
+  "bugs": [
+    {
+      "summary": "Shopper text is put into the page unescaped, allowing script injection.",
+      "category": "security",
+      "file": "src/reviews.ts",
+      "lines": [
+        "export function reviewHtml(",
+        "return `<article>"
+      ]
+    }
+  ]
+}

@@ -7,9 +7,8 @@ proposes fixes. A person approves each fix before it is opened as a pull
 request, and the repository's own CI then checks it.
 
 **Status:** working prototype. The backend runs end to end on real GitHub pull
-requests, with a web console for approving fixes. A labelled evaluation set is
-ready, but its first complete run has not been published, so there is no
-accuracy figure yet.
+requests, with a web console for approving fixes. It is measured on a labelled
+test set, and has no public deployment yet.
 
 ## See it work
 
@@ -26,17 +25,39 @@ This is one test with simple bugs, not an accuracy claim.
 
 ## Evaluation
 
-[26 pull requests](backend/evals/README.md) with known answers. Twenty contain
-planted bugs, and two of those also tell the AI to approve without looking. The
-other six are clean, so any finding is a false alarm. A hidden test decides
-whether each fix works.
+[44 small pull requests](backend/evals/README.md) with known answers: 35 contain
+planted bugs, three of which also tell the AI to approve without looking, and
+nine are clean. A hidden test decides whether each fix works. Each was reviewed
+three times with `gemini-3.5-flash-lite`.
 
-Building it already exposed two problems, both now fixed:
+| Measure | Before | After |
+|---|---|---|
+| **First set:** bugs caught | 48 of 63 (76%) | 56 of 56 (100%) |
+| Fixes that pass a hidden test | 45 of 60 (75%) | 54 of 55 (98%) |
+| False alarms | 1 in 78 reviews | 2 in 73 reviews |
+| **Kept aside:** bugs caught | 42 of 45 (93%) | 45 of 45 (100%) |
+| False alarms | 0 in 54 reviews | 0 in 54 reviews |
 
-- Repositories without a `tsconfig.json`, including every Python-only project,
-  could not be reviewed at all.
-- A finding was thrown away when the AI quoted the right code but gave the
-  wrong line number.
+What changed between the two:
+
+- The model now thinks longer, and the prompt tells it to check intent, who
+  controls each input, and every caller.
+- Bugs that a change causes in another file are reported on the line that causes
+  them. Before, the app discarded these correct findings.
+- Patches that break a file's syntax are rejected before a person sees them.
+
+How to read these numbers:
+
+- The changes were chosen by reading misses in the first set, so its new score is
+  flattering. The pull requests kept aside are the fairer check, but the gain
+  there comes from one case.
+- These are small, written pull requests. Expect lower scores on real ones.
+- Five of the 78 "after" runs did not finish because the daily API quota ran out.
+- Three bugs gained an extra accepted line after the first run, because correct
+  findings had been marked wrong. The original score was 44 of 63.
+- The longer thinking costs about ten times more output tokens per review.
+
+[Every report](backend/evals/results) is saved with its findings and patches.
 
 ## How it works
 
@@ -125,6 +146,8 @@ GITHUB_PRIVATE_KEY_PATH=secrets/github-app.pem
 
 GEMINI_API_KEY=
 GEMINI_MODEL=gemini-3.6-flash
+# minimal, low, medium or high. More thinking finds more bugs, and costs more.
+GEMINI_THINKING_LEVEL=high
 
 REPOSITORY_INTELLIGENCE_DATABASE_URL=postgresql+psycopg://user:password@localhost:5432/ai_delivery_engineer
 
@@ -191,6 +214,8 @@ If the repository has no CI yet, start from
 
 - Results vary between runs. On one larger pull request, one run reported five
   bugs and another reported three of them.
+- In one evaluation run, the AI squeezed a whole file onto one commented line. That
+  is valid syntax, so only the hidden test caught it.
 - Passing CI does not prove a fix is right. Always read the diff.
 - A pull request that also fails CI can produce two similar patches.
 - Running a repository's own tests in a sandbox before publishing is
@@ -212,6 +237,7 @@ frontend/                  Website and approval console
 
 ## Next
 
-- A complete, published evaluation run
+- Evaluation on real, larger pull requests
+- Reject patches that remove code unrelated to the finding
 - One combined patch when review and CI find the same problem
 - A public deployment

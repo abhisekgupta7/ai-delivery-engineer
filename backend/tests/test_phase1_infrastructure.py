@@ -1,4 +1,5 @@
 import asyncio
+from dataclasses import replace
 
 import pytest
 
@@ -246,3 +247,16 @@ async def test_pr_review_graph_context_timeout(monkeypatch):
     )
 
     assert state.status == WorkflowStatus.TIMED_OUT
+
+
+@pytest.mark.parametrize(("level", "expected"), [("high", "high"), ("", None)])
+def test_gemini_thinking_level_is_configurable(monkeypatch, level, expected):
+    from app.core import model
+
+    monkeypatch.setattr(model, "settings", replace(
+        model.settings,
+        gemini_api_key="test-key",
+        gemini_thinking_level=level,
+    ))
+
+    assert model.create_gemini_chat_model().thinking_level == expected

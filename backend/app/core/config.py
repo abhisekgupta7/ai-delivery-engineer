@@ -42,6 +42,12 @@ class Settings:
         "GEMINI_MODEL",
         "gemini-3.8-flash",
     )
+    # minimal, low, medium or high. Leave it empty to use the model's default,
+    # for example for models older than Gemini 3.
+    gemini_thinking_level: str = os.getenv(
+        "GEMINI_THINKING_LEVEL",
+        "high",
+    ).strip().lower()
     gemini_input_cost_per_million: float | None = _optional_float_env(
         "GEMINI_INPUT_COST_PER_MILLION"
     )

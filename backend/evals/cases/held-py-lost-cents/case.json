@@ -1,0 +1,18 @@
+{
+  "id": "held-py-lost-cents",
+  "repository": "orders-api",
+  "held_out": true,
+  "kind": "bug",
+  "title": "Split the bill between friends",
+  "description": "Group orders can now be paid by several people.",
+  "bugs": [
+    {
+      "summary": "The remainder is dropped, so 1000 split three ways only collects 999.",
+      "category": "correctness",
+      "file": "app/split.py",
+      "lines": [
+        "return [total_cents // people] * people"
+      ]
+    }
+  ]
+}

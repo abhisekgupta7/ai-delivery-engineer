@@ -6,4 +6,4 @@ __pycache__/
 # Output of scripts/
 pr_*_context.json
 repository_*_*.json
-evals/results/progress.json
+evals/results/progress*.json
