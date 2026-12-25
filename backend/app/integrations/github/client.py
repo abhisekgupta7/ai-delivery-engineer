@@ -3,7 +3,8 @@ import asyncio
 import base64
 import re
 import time
-from typing import Any
+from collections.abc import Awaitable, Callable, Iterable
+from typing import Any, TypeVar
 from urllib.parse import quote
 
 import httpx
@@ -20,6 +21,33 @@ class GitHubAPIError(Exception):
     def __init__(self, message: str, status_code: int | None = None):
         super().__init__(message)
         self.status_code = status_code
+
+
+Item = TypeVar("Item")
+Result = TypeVar("Result")
+
+_MAX_CONCURRENT_FETCHES = 8
+
+
+async def gather_bounded(
+    operation: Callable[[Item], Awaitable[Result]],
+    items: Iterable[Item],
+) -> list[Result]:
+    """Run operation for every item, in order, without flooding GitHub."""
+    semaphore = asyncio.Semaphore(_MAX_CONCURRENT_FETCHES)
+
+    async def run(item: Item) -> Result:
+        async with semaphore:
+            return await operation(item)
+
+    tasks = [asyncio.ensure_future(run(item)) for item in items]
+    try:
+        return await asyncio.gather(*tasks)
+    except BaseException:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        raise
 
 
 class GitHubClient:
@@ -211,6 +239,101 @@ class GitHubClient:
         return response.json()
 
 
+    async def create_commit_on_new_branch(
+        self,
+        owner: str,
+        repo: str,
+        *,
+        branch: str,
+        base_commit_sha: str,
+        message: str,
+        files: dict[str, str],
+    ) -> str:
+        """Commit file contents on a new branch. Never moves a branch."""
+        root = f"/repos/{owner}/{repo}/git"
+        base = await self.get_repository_tree(owner, repo, base_commit_sha)
+        modes = {
+            entry["path"]: entry["mode"]
+            for entry in base["tree"]
+            if entry.get("type") == "blob"
+        }
+        if not set(files) <= set(modes):
+            raise GitHubAPIError("A file to update is missing from the base.")
+        tree = await self._request("POST", f"{root}/trees", json={
+            "base_tree": base["root_tree_sha"],
+            "tree": [
+                {
+                    "path": path,
+                    "mode": modes[path],
+                    "type": "blob",
+                    "content": content,
+                }
+                for path, content in files.items()
+            ],
+        })
+        tree_sha = tree.json()["sha"]
+        commit = await self._request("POST", f"{root}/commits", json={
+            "message": message,
+            "tree": tree_sha,
+            "parents": [base_commit_sha],
+        })
+        commit_sha = commit.json()["sha"]
+        try:
+            await self._request("POST", f"{root}/refs", json={
+                "ref": f"refs/heads/{branch}",
+                "sha": commit_sha,
+            })
+            return commit_sha
+        except GitHubAPIError as exc:
+            if exc.status_code != 422:
+                raise
+        # The branch exists, e.g. after an interrupted attempt. Reuse it only
+        # if it holds exactly this change.
+        current = await self.get_repository_branch(owner, repo, branch)
+        existing = await self.get_repository_commit(
+            owner,
+            repo,
+            current["commit_sha"],
+        )
+        if (
+            existing["tree"]["sha"] != tree_sha
+            or [parent["sha"] for parent in existing["parents"]]
+            != [base_commit_sha]
+        ):
+            raise GitHubAPIError("The fix branch holds different changes.")
+        return current["commit_sha"]
+
+    async def find_pull_request_by_branch(
+        self,
+        owner: str,
+        repo: str,
+        branch: str,
+    ) -> dict[str, Any] | None:
+        response = await self._request(
+            "GET",
+            f"/repos/{owner}/{repo}/pulls",
+            params={"head": f"{owner}:{branch}", "state": "all"},
+        )
+        pulls = response.json()
+        return pulls[0] if pulls else None
+
+    async def create_pull_request(
+        self,
+        owner: str,
+        repo: str,
+        *,
+        head: str,
+        base: str,
+        title: str,
+        body: str,
+    ) -> dict[str, Any]:
+        response = await self._request(
+            "POST",
+            f"/repos/{owner}/{repo}/pulls",
+            json={"head": head, "base": base, "title": title, "body": body},
+        )
+        return response.json()
+
     async def get_file_content(
         self,
         owner: str,
@@ -241,7 +364,9 @@ class GitHubClient:
                 f"Unsupported encoding for {path}: {encoding}"
             )
 
-        if not isinstance(encoded_content, str) or not encoded_content.strip():
+        if not isinstance(encoded_content, str) or (
+            not encoded_content.strip() and data.get("size") != 0
+        ):
             raise GitHubAPIError(
                 f"GitHub returned empty content for {path}"
             )

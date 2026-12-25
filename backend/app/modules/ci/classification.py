@@ -27,7 +27,7 @@ _RULES: tuple[tuple[CIFailureClass, str, re.Pattern[str]], ...] = (
         CIFailureClass.TYPE_CHECK,
         "ci.type_check_failure",
         re.compile(
-            r"Type error:|TS\d{4}:|mypy: error:|type checking failed",
+            r"Type error:|TS\d{4,5}:|mypy: error:|type checking failed",
             re.IGNORECASE,
         ),
     ),

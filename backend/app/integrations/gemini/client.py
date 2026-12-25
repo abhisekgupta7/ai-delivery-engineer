@@ -2,7 +2,7 @@
 import asyncio
 import math
 import time
-from typing import TypeVar
+from typing import Any, TypeVar
 
 from pydantic import BaseModel
 from langchain_core.callbacks import AsyncCallbackHandler
@@ -21,6 +21,52 @@ from app.modules.platform_auth.usage import current_model_usage_organization
 from app.modules.reviews.schemas import ReviewDraft
 
 StructuredModel = TypeVar("StructuredModel", bound=BaseModel)
+
+_LIMIT_HINTS = {
+    "minLength": "at least {} characters",
+    "maxLength": "at most {} characters",
+    "minItems": "at least {} items",
+    "maxItems": "at most {} items",
+    "minimum": "at least {}",
+    "maximum": "at most {}",
+    "exclusiveMinimum": "greater than {}",
+    "exclusiveMaximum": "less than {}",
+    "pattern": "matching {}",
+}
+
+
+def provider_schema(schema: type[BaseModel]) -> dict[str, Any]:
+    """Return a JSON schema Gemini can serve.
+
+    Gemini rejects schemas whose size limits produce too many decoding states,
+    so limits become description hints. Responses are still validated against
+    the full Pydantic model.
+    """
+
+    def simplify(node: Any) -> Any:
+        if isinstance(node, list):
+            return [simplify(item) for item in node]
+        if not isinstance(node, dict):
+            return node
+        result: dict[str, Any] = {}
+        hints = []
+        for key, value in node.items():
+            if key in _LIMIT_HINTS:
+                hints.append(_LIMIT_HINTS[key].format(value))
+            elif key in {"properties", "$defs"}:
+                result[key] = {
+                    name: simplify(child) for name, child in value.items()
+                }
+            elif key != "default":
+                result[key] = simplify(value)
+        if hints:
+            result["description"] = " ".join(filter(None, (
+                result.get("description"),
+                f"Must be {', '.join(hints)}.",
+            )))
+        return result
+
+    return simplify(schema.model_json_schema())
 
 
 class _TokenUsageMetricsCallback(AsyncCallbackHandler):
@@ -103,7 +149,7 @@ class GeminiClient:
         configure_langsmith()
         self._model = create_gemini_chat_model()
         self._structured_model = self._model.with_structured_output(
-            ReviewDraft
+            provider_schema(ReviewDraft)
         )
 
     async def generate_structured(
@@ -139,7 +185,9 @@ class GeminiClient:
             structured_model = (
                 self._structured_model
                 if schema is ReviewDraft
-                else self._model.with_structured_output(schema)
+                else self._model.with_structured_output(
+                    provider_schema(schema)
+                )
             )
             result = await structured_model.ainvoke(
                 prompt,

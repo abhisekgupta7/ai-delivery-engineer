@@ -2,3 +2,7 @@
 secrets/
 __pycache__/
 .pytest_cache/
+.venv/
+# Output of scripts/
+pr_*_context.json
+repository_*_*.json

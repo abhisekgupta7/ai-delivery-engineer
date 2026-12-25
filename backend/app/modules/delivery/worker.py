@@ -2,6 +2,7 @@ import asyncio
 import logging
 import os
 import socket
+import sys
 import time
 import uuid
 from datetime import datetime, timezone
@@ -483,6 +484,14 @@ async def run_delivery_worker() -> None:
 
 if __name__ == "__main__":
     try:
-        asyncio.run(run_delivery_worker())
+        # psycopg's async mode does not support the Windows default loop.
+        asyncio.run(
+            run_delivery_worker(),
+            loop_factory=(
+                asyncio.SelectorEventLoop
+                if sys.platform == "win32"
+                else None
+            ),
+        )
     except KeyboardInterrupt:
         logger.info("Delivery worker stopped")

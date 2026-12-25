@@ -146,6 +146,60 @@ def _result_from_existing_application(
     )
 
 
+async def load_verified_base_files(
+    github: GitHubClient,
+    proposal: PatchProposal,
+) -> dict[str, str]:
+    """Return current file contents, or fail if anything moved."""
+    owner, repo = proposal.repository.split("/", 1)
+    branch = await github.get_repository_branch(
+        owner,
+        repo,
+        proposal.target_ref,
+    )
+    if branch["commit_sha"].lower() != proposal.base_commit_sha:
+        raise RepairValidationError(
+            "Target branch moved after the patch was proposed."
+        )
+
+    base_files: dict[str, str] = {}
+    for change in proposal.files:
+        if not is_repairable_path(change.file_path):
+            raise RepairValidationError(
+                "Patch includes a restricted repository path."
+            )
+        content, current_sha = await github.get_file_content_with_sha(
+            owner,
+            repo,
+            change.file_path,
+            proposal.target_ref,
+            max_bytes=settings.repair_max_file_bytes,
+        )
+        if current_sha != change.base_file_sha:
+            raise RepairValidationError(
+                "Repository file changed after the patch was proposed."
+            )
+        if redact_secrets(content) != content:
+            raise RepairValidationError(
+                "Patch application is blocked for files containing secrets."
+            )
+        if redact_secrets(change.proposed_content) != change.proposed_content:
+            raise RepairValidationError(
+                "Patch contains secret-like content."
+            )
+        expected_diff = make_unified_diff(
+            change.file_path,
+            content,
+            change.proposed_content,
+        )
+        if expected_diff != change.unified_diff:
+            raise RepairValidationError(
+                "Patch diff does not match the current base file."
+            )
+        base_files[change.file_path] = content
+    return base_files
+
+
 async def apply_approved_repair(
     github: GitHubClient,
     proposal: PatchProposal,
@@ -188,52 +242,7 @@ async def apply_approved_repair(
 
     try:
         manager.cleanup(workspace_id)
-        owner, repo = proposal.repository.split("/", 1)
-        branch = await github.get_repository_branch(
-            owner,
-            repo,
-            proposal.target_ref,
-        )
-        if branch["commit_sha"].lower() != proposal.base_commit_sha:
-            raise RepairValidationError(
-                "Target branch moved after the patch was proposed."
-            )
-
-        base_files: dict[str, str] = {}
-        for change in proposal.files:
-            if not is_repairable_path(change.file_path):
-                raise RepairValidationError(
-                    "Patch includes a restricted repository path."
-                )
-            content, current_sha = await github.get_file_content_with_sha(
-                owner,
-                repo,
-                change.file_path,
-                proposal.target_ref,
-                max_bytes=settings.repair_max_file_bytes,
-            )
-            if current_sha != change.base_file_sha:
-                raise RepairValidationError(
-                    "Repository file changed after the patch was proposed."
-                )
-            if redact_secrets(content) != content:
-                raise RepairValidationError(
-                    "Patch application is blocked for files containing secrets."
-                )
-            if redact_secrets(change.proposed_content) != change.proposed_content:
-                raise RepairValidationError(
-                    "Patch contains secret-like content."
-                )
-            expected_diff = make_unified_diff(
-                change.file_path,
-                content,
-                change.proposed_content,
-            )
-            if expected_diff != change.unified_diff:
-                raise RepairValidationError(
-                    "Patch diff does not match the current base file."
-                )
-            base_files[change.file_path] = content
+        base_files = await load_verified_base_files(github, proposal)
 
         created_workspace_id, worktree_path = manager.prepare(
             proposal,

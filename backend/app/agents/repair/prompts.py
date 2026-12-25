@@ -54,7 +54,11 @@ def build_patch_generation_prompt(
         _UNTRUSTED_CONTENT_RULES
         + "\nReturn proposed complete text for only the files in the plan. "
         "Do not add files, remove files, or change file paths. Preserve "
-        "unrelated content exactly. Do not include markdown fences."
+        "unrelated content exactly. Do not include markdown fences. Consider "
+        "what each fix makes newly reachable: a corrected condition or query "
+        "can expose an error or empty result that callers do not handle. "
+        "Handle such cases, for example an ordinary user with no matching "
+        "record, instead of introducing a crash."
         + "\n<untrusted_repair_plan>\n"
         + _safe_json(plan)
         + "\n</untrusted_repair_plan>\n<untrusted_source_files>\n"

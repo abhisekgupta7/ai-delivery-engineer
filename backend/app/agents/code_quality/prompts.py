@@ -1,9 +1,9 @@
-import json
 from typing import Any
 
 from langchain_core.prompts import ChatPromptTemplate
 
 from app.core.config import settings
+from app.modules.pull_requests.prompt_budget import serialize_within_budget
 
 
 _SYSTEM_INSTRUCTIONS = """
@@ -66,16 +66,10 @@ def build_code_quality_prompt(context: dict[str, Any]) -> str:
             [],
         ),
     }
-    serialized = json.dumps(
+    serialized = serialize_within_budget(
         selected,
-        ensure_ascii=False,
-        separators=(",", ":"),
+        settings.code_quality_max_context_chars,
     )
-    if len(serialized) > settings.code_quality_max_context_chars:
-        serialized = (
-            serialized[:settings.code_quality_max_context_chars]
-            + "[TRUNCATED]"
-        )
 
     return (
         _SYSTEM_INSTRUCTIONS

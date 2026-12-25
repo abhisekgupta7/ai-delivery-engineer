@@ -68,6 +68,15 @@ def parse_ci_webhook_event(
     if not isinstance(sha, str):
         raise ValueError("CI event is missing its head commit SHA.")
 
+    head_repository = event_data.get("head_repository")
+    head_branch = event_data.get("head_branch")
+    if (
+        not isinstance(head_branch, str)
+        or not isinstance(head_repository, dict)
+        or head_repository.get("id") != repository.get("id")
+    ):
+        head_branch = None
+
     workflow = event_data.get("workflow")
     workflow = workflow if isinstance(workflow, dict) else {}
     run_id = event_data.get("run_id")
@@ -101,6 +110,7 @@ def parse_ci_webhook_event(
             repository_id=repository.get("id"),
             installation_id=installation.get("id"),
             head_sha=sha,
+            head_branch=head_branch,
             conclusion=(
                 redact_secrets(str(event_data["conclusion"]))[:50]
                 if event_data.get("conclusion") is not None

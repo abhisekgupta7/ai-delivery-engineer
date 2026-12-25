@@ -17,6 +17,33 @@ services:
       retries: 12
     restart: unless-stopped
 
+  migrate:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    depends_on:
+      postgres:
+        condition: service_healthy
+    # libpq rejects a password file with open permissions, as mounted secrets
+    # often have, so use a private copy.
+    command:
+      - sh
+      - -c
+      - install -m 600 /run/secrets/postgres_pgpass /tmp/.pgpass && exec alembic upgrade head
+    environment:
+      REPOSITORY_INTELLIGENCE_DATABASE_URL: postgresql+psycopg://ade@postgres:5432/ai_delivery_engineer
+      PGPASSFILE: /tmp/.pgpass
+    secrets:
+      - postgres_pgpass
+    read_only: true
+    tmpfs:
+      - /tmp:rw,nosuid,size=16m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    restart: "no"
+
   backend:
     build:
       context: ./backend
@@ -24,11 +51,17 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    command:
+      - sh
+      - -c
+      - install -m 600 /run/secrets/postgres_pgpass /tmp/.pgpass && exec uvicorn app.main:app --host 0.0.0.0 --port 8000
     ports:
       - "127.0.0.1:8000:8000"
     environment:
       REPOSITORY_INTELLIGENCE_DATABASE_URL: postgresql+psycopg://ade@postgres:5432/ai_delivery_engineer
-      PGPASSFILE: /run/secrets/postgres_pgpass
+      PGPASSFILE: /tmp/.pgpass
       GITHUB_APP_ID: ${GITHUB_APP_ID:?Set GITHUB_APP_ID}
       GITHUB_PRIVATE_KEY_PATH: /run/secrets/github_app_private_key
       GITHUB_WEBHOOK_SECRET: ${GITHUB_WEBHOOK_SECRET:?Set GITHUB_WEBHOOK_SECRET}
@@ -38,8 +71,8 @@ services:
       PLATFORM_BOOTSTRAP_ISSUER: ${PLATFORM_BOOTSTRAP_ISSUER:?Set PLATFORM_BOOTSTRAP_ISSUER}
       PLATFORM_BOOTSTRAP_SUBJECT: ${PLATFORM_BOOTSTRAP_SUBJECT:?Set PLATFORM_BOOTSTRAP_SUBJECT}
       GEMINI_API_KEY: ${GEMINI_API_KEY:?Set GEMINI_API_KEY}
-      VERIFICATION_PYTHON_IMAGE: ${VERIFICATION_PYTHON_IMAGE:?Set a digest-pinned Python image}
-      VERIFICATION_NODE_IMAGE: ${VERIFICATION_NODE_IMAGE:?Set a digest-pinned Node image}
+      # VERIFICATION_*_IMAGE is deliberately unset: this container has no Docker
+      # runtime, so repair verification is unavailable here.
       AI_DELIVERY_WORKER_ENABLED: "true"
       AI_DELIVERY_MAX_CONCURRENCY: ${AI_DELIVERY_MAX_CONCURRENCY:-2}
       AI_DELIVERY_MAX_ATTEMPTS: ${AI_DELIVERY_MAX_ATTEMPTS:-3}
