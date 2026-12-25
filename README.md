@@ -1,6 +1,7 @@
 # AI Delivery Engineer
 
 [![CI](https://github.com/abhisekgupta7/ai-delivery-engineer/actions/workflows/ci.yml/badge.svg)](https://github.com/abhisekgupta7/ai-delivery-engineer/actions/workflows/ci.yml)
+[![AI evaluation](https://github.com/abhisekgupta7/ai-delivery-engineer/actions/workflows/evaluation.yml/badge.svg)](https://github.com/abhisekgupta7/ai-delivery-engineer/actions/workflows/evaluation.yml)
 
 A GitHub App that reviews pull requests, diagnoses failed CI runs, and
 proposes fixes. A person approves each fix before it is opened as a pull
@@ -58,6 +59,13 @@ How to read these numbers:
 - The longer thinking costs about ten times more output tokens per review.
 
 [Every report](backend/evals/results) is saved with its findings and patches.
+
+GitHub Actions checks both halves of the product:
+
+- **CI**, on every push: runs the whole flow from a signed webhook to an approved fix
+  pull request, with GitHub and Gemini replaced, and starts the real container.
+- **AI evaluation**, weekly or on demand: measures the real model on this test set,
+  and fails if fewer than 85% of bugs are caught or fixed.
 
 ## How it works
 
@@ -209,6 +217,8 @@ and the patch, then approve it to open the fix pull request.
 
 If the repository has no CI yet, start from
 [nextjs-ci.yml](docs/examples/nextjs-ci.yml).
+
+To host it, see the [deployment guide](docs/DEPLOY.md).
 
 ## Known limits
 

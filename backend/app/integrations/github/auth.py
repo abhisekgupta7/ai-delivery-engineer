@@ -31,7 +31,16 @@ def _get_required_env(name: str) -> str:
     return value
 
 
-def _get_private_key() -> str:
+def get_private_key() -> str:
+    """Read the key from GITHUB_PRIVATE_KEY, or from the file at _PATH.
+
+    Hosts without secret files can only pass the key itself. Some of them
+    store its line breaks as the two characters \\n.
+    """
+    key = os.getenv("GITHUB_PRIVATE_KEY", "").strip()
+    if key:
+        return key.replace("\\n", "\n") + "\n"
+
     key_path = Path(
         _get_required_env("GITHUB_PRIVATE_KEY_PATH")
     )
@@ -54,7 +63,7 @@ def generate_app_jwt() -> str:
     """
 
     app_id = _get_required_env("GITHUB_APP_ID")
-    private_key = _get_private_key()
+    private_key = get_private_key()
 
     now = int(time.time())
 
