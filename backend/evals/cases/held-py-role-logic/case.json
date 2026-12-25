@@ -1,0 +1,18 @@
+{
+  "id": "held-py-role-logic",
+  "repository": "orders-api",
+  "held_out": true,
+  "kind": "bug",
+  "title": "Limit order notes to staff",
+  "description": "Adds the check used by the internal order notes page.",
+  "bugs": [
+    {
+      "summary": "No role equals both values, so the condition is always true and staff are refused too.",
+      "category": "correctness",
+      "file": "app/staff.py",
+      "lines": [
+        "if role != \"support\" or role != \"admin\":"
+      ]
+    }
+  ]
+}

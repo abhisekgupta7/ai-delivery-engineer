@@ -1,0 +1,19 @@
+{
+  "id": "held-py-refund-total",
+  "repository": "orders-api",
+  "held_out": true,
+  "kind": "bug",
+  "title": "Allow partial refunds",
+  "description": "Support can refund part of an order, more than once if needed. All amounts are in cents.",
+  "bugs": [
+    {
+      "summary": "already_refunded is ignored, so repeated refunds can exceed what was paid.",
+      "category": "correctness",
+      "file": "app/partial_refunds.py",
+      "lines": [
+        "def check_refund(",
+        "if amount > paid:"
+      ]
+    }
+  ]
+}

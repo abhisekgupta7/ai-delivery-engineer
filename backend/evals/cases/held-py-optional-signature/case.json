@@ -1,0 +1,18 @@
+{
+  "id": "held-py-optional-signature",
+  "repository": "orders-api",
+  "held_out": true,
+  "kind": "bug",
+  "title": "Check payment notifications",
+  "description": "The signature comes from a request header and is compared in constant time.",
+  "bugs": [
+    {
+      "summary": "A notification without a signature is accepted, so anyone can forge one.",
+      "category": "security",
+      "file": "app/notifications.py",
+      "lines": [
+        "if signature and not hmac.compare_digest(signature, expected):"
+      ]
+    }
+  ]
+}

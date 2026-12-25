@@ -1,0 +1,18 @@
+{
+  "id": "held-ts-upload-name",
+  "repository": "storefront",
+  "held_out": true,
+  "kind": "bug",
+  "title": "Let shoppers add photos to reviews",
+  "description": "Checks the file name before the upload is stored.",
+  "bugs": [
+    {
+      "summary": "photo.png.html passes the check, so a web page can be uploaded and served from the shop's domain.",
+      "category": "security",
+      "file": "src/uploads.ts",
+      "lines": [
+        "return IMAGE_TYPES.some((type) => lower.includes(type));"
+      ]
+    }
+  ]
+}

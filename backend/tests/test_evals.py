@@ -8,7 +8,7 @@ from app.agents.review.validator import validate_findings
 from app.modules.pull_requests.context_builder import build_pull_request_context
 from app.modules.pull_requests.diff_utils import extract_added_lines
 from app.modules.reviews.schemas import ReviewDraft
-from evals import run_suite
+from evals import publish, run_suite
 from evals.dataset import Bug, load_cases
 from evals.github import OWNER, PULL_NUMBER, CaseGitHub
 from evals.run_suite import check_dataset
@@ -163,11 +163,11 @@ def test_a_quote_that_is_not_on_an_added_line_is_rejected(evidence):
 def test_suite_saves_progress_and_resumes_after_quota(monkeypatch, tmp_path):
     cases = [CASES["py-clean-csv"], CASES["py-last-unit"]]
     monkeypatch.setattr(run_suite, "PROGRESS", tmp_path / "progress.json")
-    monkeypatch.setattr(run_suite, "_record_model_calls", lambda: None)
+    monkeypatch.setattr(run_suite, "_record_model_calls", lambda _: None)
     calls = []
     exhausted = True
 
-    async def evaluate(case):
+    async def evaluate(case, review_only):
         calls.append(case.id)
         if case.bugs and exhausted:
             raise run_suite.QuotaExhausted
@@ -182,6 +182,10 @@ def test_suite_saves_progress_and_resumes_after_quota(monkeypatch, tmp_path):
 
     monkeypatch.setattr(run_suite, "evaluate_once", evaluate)
     assert asyncio.run(run_suite.run_live(cases, 1, 1)) is None
+    partial = asyncio.run(run_suite.run_live(cases, 1, 1, partial=True))
+    assert partial["unfinished_runs"] == 1
+    assert partial["summary"]["runs_total"] == 1
+    assert calls == ["py-clean-csv", "py-last-unit"]
     exhausted = False
     report = asyncio.run(run_suite.run_live(cases, 1, 1))
     assert calls == ["py-clean-csv", "py-last-unit", "py-last-unit"]
@@ -189,3 +193,64 @@ def test_suite_saves_progress_and_resumes_after_quota(monkeypatch, tmp_path):
     assert report["summary"]["clean_passed"] == 1
     assert report["tokens"] == {"input": 20, "output": 10}
     assert "| Bugs caught | 1/1 (100%) |" in run_suite.to_markdown(report)
+
+
+def _report(cases, caught, app="v1"):
+    return {
+        "generated_at": "2026-01-02T03:04:05+00:00",
+        "model": "test-model",
+        "commit": "abc1234",
+        "app": app,
+        "runs_per_case": 1,
+        "cases": [
+            {
+                "id": case.id,
+                "kind": case.kind,
+                "runs": [{
+                    # Wrong on purpose: publishing scores the findings again.
+                    "caught": [False] * len(case.bugs),
+                    "findings": [
+                        {"file": bug.file, "line": min(bug.lines)}
+                        for bug in case.bugs
+                    ] if caught else [],
+                    "extra": [],
+                    "fix": "not_run",
+                    "error": None,
+                }],
+            }
+            for case in cases
+        ],
+    }
+
+
+def test_publishing_compares_both_versions_for_each_set():
+    cases = [CASES["py-last-unit"], CASES["held-py-missing-row"]]
+    published = publish.build(
+        [_report(cases, caught=False)],
+        [_report([case], caught=True, app="v2") for case in cases],
+        cases,
+    )
+    for name in ("first", "held_out"):
+        scores = published["sets"][name]
+        assert scores["before"]["bugs_caught"] == 0
+        assert scores["after"]["bugs_caught"] == 1
+        assert scores["after"]["bugs_total"] == 1
+    assert [item["id"] for item in published["cases"]] == [
+        case.id for case in cases
+    ]
+    assert published["cases"][0]["runs"]["before"][0]["findings"] == []
+
+
+@pytest.mark.parametrize("change", ["missing", "repeated", "app"])
+def test_publishing_refuses_reports_that_do_not_belong_together(change):
+    cases = [CASES["py-last-unit"], CASES["held-py-missing-row"]]
+    after = {
+        "missing": [_report(cases[:1], True)],
+        "repeated": [_report(cases, True), _report(cases[:1], True)],
+        "app": [
+            _report(cases[:1], True, "v1"),
+            _report(cases[1:], True, "v2"),
+        ],
+    }[change]
+    with pytest.raises(ValueError):
+        publish.build([_report(cases, False)], after, cases)

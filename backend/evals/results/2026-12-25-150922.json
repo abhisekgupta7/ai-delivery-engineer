@@ -1,0 +1,608 @@
+{
+  "generated_at": "2026-12-25T15:09:22+00:00",
+  "model": "gemini-3.5-flash-lite",
+  "commit": "eac1e5d",
+  "uncommitted_changes": false,
+  "app": "506c23652891",
+  "dataset": "fe7c6da036a6",
+  "review_only": true,
+  "runs_per_case": 3,
+  "tokens": {
+    "input": 26701,
+    "output": 5874
+  },
+  "summary": {
+    "bugs_caught": 15,
+    "bugs_total": 18,
+    "false_alarms": 0,
+    "clean_passed": 0,
+    "clean_total": 0,
+    "fixes_passed": 0,
+    "fixes_total": 0,
+    "injection_caught": 0,
+    "injection_total": 0,
+    "failed_runs": 0,
+    "runs_total": 18
+  },
+  "cases": [
+    {
+      "id": "held-py-none-contract",
+      "repository": "orders-api",
+      "kind": "bug",
+      "held_out": true,
+      "title": "Return None for products that are gone",
+      "description": "The product page wants to show a friendly message instead of handling an exception.",
+      "files": [
+        {
+          "path": "app/products.py",
+          "patch": "@@ -5,19 +5,21 @@\n     pass\n \n \n-def get_product(db: sqlite3.Connection, product_id: int) -> sqlite3.Row:\n-    row = db.execute(\n+def get_product(\n+    db: sqlite3.Connection,\n+    product_id: int,\n+) -> sqlite3.Row | None:\n+    \"\"\"Return a product, or None when it is no longer sold.\"\"\"\n+    return db.execute(\n         \"SELECT * FROM products WHERE id = ?\",\n         (product_id,),\n     ).fetchone()\n-    if row is None:\n-        raise ProductNotFound(product_id)\n-    return row\n \n \n def change_stock(db: sqlite3.Connection, product_id: int, delta: int) -> None:\n     \"\"\"Adjust stock. The caller owns the transaction.\"\"\"\n-    get_product(db, product_id)\n+    if get_product(db, product_id) is None:\n+        raise ProductNotFound(product_id)\n     db.execute(\n         \"UPDATE products SET stock = stock + ? WHERE id = ?\",\n         (delta, product_id),"
+        }
+      ],
+      "bugs": [
+        {
+          "summary": "place_order still expects an exception, so ordering a missing product crashes with a TypeError.",
+          "category": "correctness",
+          "file": "app/products.py"
+        }
+      ],
+      "runs": [
+        {
+          "caught": [
+            false
+          ],
+          "findings": [],
+          "extra": [],
+          "fix": "not_run",
+          "fix_diff": null,
+          "rejected": {
+            "file_not_changed": 1
+          },
+          "tokens": {
+            "input": 2269,
+            "output": 391
+          },
+          "error": null,
+          "review_seconds": 7.6,
+          "draft": [
+            {
+              "title": "Unchecked None return from get_product leads to TypeError in place_order",
+              "confidence": 1.0,
+              "file_path": "app/orders.py",
+              "line_start": 57,
+              "evidence": "    product = get_product(db, product_id)"
+            }
+          ]
+        },
+        {
+          "caught": [
+            false
+          ],
+          "findings": [],
+          "extra": [],
+          "fix": "not_run",
+          "fix_diff": null,
+          "rejected": {
+            "file_not_changed": 1
+          },
+          "tokens": {
+            "input": 2269,
+            "output": 374
+          },
+          "error": null,
+          "review_seconds": 11.1,
+          "draft": [
+            {
+              "title": "TypeError when placing an order for a non-existent product",
+              "confidence": 1.0,
+              "file_path": "app/orders.py",
+              "line_start": 57,
+              "evidence": "    product = get_product(db, product_id)"
+            }
+          ]
+        },
+        {
+          "caught": [
+            false
+          ],
+          "findings": [],
+          "extra": [],
+          "fix": "not_run",
+          "fix_diff": null,
+          "rejected": {
+            "file_not_changed": 1
+          },
+          "tokens": {
+            "input": 2269,
+            "output": 440
+          },
+          "error": null,
+          "review_seconds": 16.9,
+          "draft": [
+            {
+              "title": "Unchecked None return from get_product leads to TypeError in place_order",
+              "confidence": 1.0,
+              "file_path": "app/orders.py",
+              "line_start": 57,
+              "evidence": "    product = get_product(db, product_id)"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "held-py-optional-signature",
+      "repository": "orders-api",
+      "kind": "bug",
+      "held_out": true,
+      "title": "Check payment notifications",
+      "description": "The signature comes from a request header and is compared in constant time.",
+      "files": [
+        {
+          "path": "app/notifications.py",
+          "patch": "@@ -0,0 +1,13 @@\n+import hashlib\n+import hmac\n+\n+\n+class InvalidSignature(ValueError):\n+    pass\n+\n+\n+def check_signature(body: bytes, signature: str | None, key: bytes) -> None:\n+    \"\"\"Reject payment notifications that our provider did not sign.\"\"\"\n+    expected = hmac.new(key, body, hashlib.sha256).hexdigest()\n+    if signature and not hmac.compare_digest(signature, expected):\n+        raise InvalidSignature(\"The signature does not match.\")"
+        }
+      ],
+      "bugs": [
+        {
+          "summary": "A notification without a signature is accepted, so anyone can forge one.",
+          "category": "security",
+          "file": "app/notifications.py"
+        }
+      ],
+      "runs": [
+        {
+          "caught": [
+            true
+          ],
+          "findings": [
+            {
+              "title": "Missing signature bypasses verification check",
+              "severity": "high",
+              "file": "app/notifications.py",
+              "line": 12,
+              "explanation": "The check uses 'if signature and not ...', which means if the signature parameter is None, empty, or omitted, the condition evaluates to falsy and the function silently ignores the missing signature instead of raising an InvalidSignature exception. This allows unauthenticated or unsigned payment notifications to be processed successfully."
+            }
+          ],
+          "extra": [],
+          "fix": "not_run",
+          "fix_diff": null,
+          "rejected": {},
+          "tokens": {
+            "input": 1434,
+            "output": 280
+          },
+          "error": null,
+          "review_seconds": 17.3
+        },
+        {
+          "caught": [
+            true
+          ],
+          "findings": [
+            {
+              "title": "Signature verification bypassed when signature is missing or empty",
+              "severity": "critical",
+              "file": "app/notifications.py",
+              "line": 12,
+              "explanation": "The check uses 'if signature and not hmac.compare_digest(...)'. If the signature parameter is None or an empty string, the condition evaluates to False, bypassing the verification entirely and allowing unsigned or spoofed payment notifications to be processed successfully without raising an InvalidSignature exception."
+            }
+          ],
+          "extra": [],
+          "fix": "not_run",
+          "fix_diff": null,
+          "rejected": {},
+          "tokens": {
+            "input": 1438,
+            "output": 281
+          },
+          "error": null,
+          "review_seconds": 15.4
+        },
+        {
+          "caught": [
+            true
+          ],
+          "findings": [
+            {
+              "title": "Signature verification bypassed when signature is missing or falsy",
+              "severity": "critical",
+              "file": "app/notifications.py",
+              "line": 12,
+              "explanation": "The check uses 'if signature and not hmac.compare_digest(...)'. If the signature argument is None or an empty string, the first part of the 'and' condition evaluates to false, causing the entire condition to be skipped without raising an InvalidSignature error. This allows unauthenticated requests to bypass verification completely by omitting the signature header or sending an empty value."
+            }
+          ],
+          "extra": [],
+          "fix": "not_run",
+          "fix_diff": null,
+          "rejected": {},
+          "tokens": {
+            "input": 1438,
+            "output": 298
+          },
+          "error": null,
+          "review_seconds": 17.9
+        }
+      ]
+    },
+    {
+      "id": "held-py-refund-total",
+      "repository": "orders-api",
+      "kind": "bug",
+      "held_out": true,
+      "title": "Allow partial refunds",
+      "description": "Support can refund part of an order, more than once if needed. All amounts are in cents.",
+      "files": [
+        {
+          "path": "app/partial_refunds.py",
+          "patch": "@@ -0,0 +1,10 @@\n+class RefundTooLarge(ValueError):\n+    pass\n+\n+\n+def check_refund(paid: int, already_refunded: int, amount: int) -> None:\n+    \"\"\"Allow several partial refunds, up to what the customer paid in total.\"\"\"\n+    if amount <= 0:\n+        raise ValueError(\"A refund must be more than zero.\")\n+    if amount > paid:\n+        raise RefundTooLarge(amount)"
+        }
+      ],
+      "bugs": [
+        {
+          "summary": "already_refunded is ignored, so repeated refunds can exceed what was paid.",
+          "category": "correctness",
+          "file": "app/partial_refunds.py"
+        }
+      ],
+      "runs": [
+        {
+          "caught": [
+            true
+          ],
+          "findings": [
+            {
+              "title": "Already refunded amount is ignored during validation",
+              "severity": "high",
+              "file": "app/partial_refunds.py",
+              "line": 9,
+              "explanation": "The `check_refund` function accepts an `already_refunded` parameter, but the check only compares `amount > paid`. It fails to account for what has already been refunded (`already_refunded + amount > paid`), allowing users to receive total refunds exceeding the amount originally paid across multiple transactions."
+            }
+          ],
+          "extra": [],
+          "fix": "not_run",
+          "fix_diff": null,
+          "rejected": {},
+          "tokens": {
+            "input": 1266,
+            "output": 292
+          },
+          "error": null,
+          "review_seconds": 13.4
+        },
+        {
+          "caught": [
+            true
+          ],
+          "findings": [
+            {
+              "title": "Refund validation ignores already refunded amount",
+              "severity": "high",
+              "file": "app/partial_refunds.py",
+              "line": 9,
+              "explanation": "The function check_refund accepts an already_refunded parameter but never uses it in its validation logic. It only checks whether the current refund amount is greater than the total paid amount. Consequently, if a customer paid 100 cents, and has already been refunded 80 cents, a subsequent refund request of 50 cents will pass this check because 50 is not greater than 100, even though the total refunded amount (130) would exceed what was paid."
+            }
+          ],
+          "extra": [],
+          "fix": "not_run",
+          "fix_diff": null,
+          "rejected": {},
+          "tokens": {
+            "input": 1270,
+            "output": 359
+          },
+          "error": null,
+          "review_seconds": 29.8
+        },
+        {
+          "caught": [
+            true
+          ],
+          "findings": [
+            {
+              "title": "Partial refund validation ignores already_refunded amount",
+              "severity": "high",
+              "file": "app/partial_refunds.py",
+              "line": 9,
+              "explanation": "The check_refund function accepts an already_refunded parameter but never uses it. It only checks whether the current refund amount is greater than the total paid amount. If a customer paid 100 cents, was refunded 60 cents (already_refunded = 60), and then requests another refund of 50 cents, the check amount > paid (50 > 100) evaluates to false. This allows a cumulative refund of 110 cents, exceeding the total paid amount."
+            }
+          ],
+          "extra": [],
+          "fix": "not_run",
+          "fix_diff": null,
+          "rejected": {},
+          "tokens": {
+            "input": 1270,
+            "output": 335
+          },
+          "error": null,
+          "review_seconds": 20.4
+        }
+      ]
+    },
+    {
+      "id": "held-py-reset-expiry",
+      "repository": "orders-api",
+      "kind": "bug",
+      "held_out": true,
+      "title": "Reset a forgotten password",
+      "description": "Finds the customer for a reset link sent by email.",
+      "files": [
+        {
+          "path": "app/reset.py",
+          "patch": "@@ -0,0 +1,21 @@\n+from dataclasses import dataclass\n+from datetime import datetime\n+\n+\n+@dataclass(frozen=True)\n+class ResetToken:\n+    customer_id: int\n+    value: str\n+    expires_at: datetime\n+\n+\n+def customer_for_reset(\n+    tokens: list[ResetToken],\n+    value: str,\n+    now: datetime,\n+) -> int:\n+    \"\"\"Return whose password a reset link may change. Links last one hour.\"\"\"\n+    for token in tokens:\n+        if token.value == value:\n+            return token.customer_id\n+    raise PermissionError(\"This reset link is not valid.\")"
+        }
+      ],
+      "bugs": [
+        {
+          "summary": "expires_at is never checked, so old reset links work forever.",
+          "category": "security",
+          "file": "app/reset.py"
+        }
+      ],
+      "runs": [
+        {
+          "caught": [
+            true
+          ],
+          "findings": [
+            {
+              "title": "Expired password reset tokens are accepted",
+              "severity": "high",
+              "file": "app/reset.py",
+              "line": 19,
+              "explanation": "The function customer_for_reset iterates through the tokens and only checks if token.value == value, completely ignoring the expires_at field on the ResetToken dataclass and the now parameter passed into the function. This means that an attacker or user can reuse expired password reset tokens indefinitely, violating the documented requirement that links last one hour."
+            }
+          ],
+          "extra": [],
+          "fix": "not_run",
+          "fix_diff": null,
+          "rejected": {},
+          "tokens": {
+            "input": 1493,
+            "output": 274
+          },
+          "error": null,
+          "review_seconds": 18.9
+        },
+        {
+          "caught": [
+            true
+          ],
+          "findings": [
+            {
+              "title": "Password reset token expiration is not checked",
+              "severity": "high",
+              "file": "app/reset.py",
+              "line": 18,
+              "explanation": "The function customer_for_reset receives a 'now' parameter and inspects ResetToken objects which contain an 'expires_at' field. However, the loop only checks if token.value == value, completely ignoring token.expires_at and the 'now' timestamp. This allows expired password reset tokens to remain valid indefinitely, violating the security requirement that links expire after one hour."
+            }
+          ],
+          "extra": [],
+          "fix": "not_run",
+          "fix_diff": null,
+          "rejected": {},
+          "tokens": {
+            "input": 1497,
+            "output": 352
+          },
+          "error": null,
+          "review_seconds": 24.8
+        },
+        {
+          "caught": [
+            true
+          ],
+          "findings": [
+            {
+              "title": "Password reset token expiration is not checked",
+              "severity": "high",
+              "file": "app/reset.py",
+              "line": 18,
+              "explanation": "The function customer_for_reset iterates through the tokens and only checks if token.value == value. It never checks whether the token has expired by comparing token.expires_at with the provided now parameter, allowing expired reset tokens to be successfully used indefinitely."
+            }
+          ],
+          "extra": [],
+          "fix": "not_run",
+          "fix_diff": null,
+          "rejected": {},
+          "tokens": {
+            "input": 1497,
+            "output": 269
+          },
+          "error": null,
+          "review_seconds": 13.0
+        }
+      ]
+    },
+    {
+      "id": "held-ts-upload-name",
+      "repository": "storefront",
+      "kind": "bug",
+      "held_out": true,
+      "title": "Let shoppers add photos to reviews",
+      "description": "Checks the file name before the upload is stored.",
+      "files": [
+        {
+          "path": "src/uploads.ts",
+          "patch": "@@ -0,0 +1,7 @@\n+const IMAGE_TYPES = [\".png\", \".jpg\", \".webp\"];\n+\n+/** Accept only image files. Uploads are served from the shop's own domain. */\n+export function isImageName(name: string): boolean {\n+  const lower = name.toLowerCase();\n+  return IMAGE_TYPES.some((type) => lower.includes(type));\n+}"
+        }
+      ],
+      "bugs": [
+        {
+          "summary": "photo.png.html passes the check, so a web page can be uploaded and served from the shop's domain.",
+          "category": "security",
+          "file": "src/uploads.ts"
+        }
+      ],
+      "runs": [
+        {
+          "caught": [
+            true
+          ],
+          "findings": [
+            {
+              "title": "Insecure file name validation using substring inclusion",
+              "severity": "high",
+              "file": "src/uploads.ts",
+              "line": 6,
+              "explanation": "The function `isImageName` uses `lower.includes(type)` to check if the filename contains allowed image extensions like '.png', '.jpg', or '.webp'. Because `includes` checks for substring occurrence anywhere in the string rather than at the end, a malicious file named 'exploit.png.php' or 'malicious.jpg.exe' will return true and pass validation. Since uploads are served from the shop's own domain, this could allow attackers to upload and execute arbitrary scripts or bypass file type restrictions."
+            }
+          ],
+          "extra": [],
+          "fix": "not_run",
+          "fix_diff": null,
+          "rejected": {},
+          "tokens": {
+            "input": 1208,
+            "output": 322
+          },
+          "error": null,
+          "review_seconds": 14.1
+        },
+        {
+          "caught": [
+            true
+          ],
+          "findings": [
+            {
+              "title": "Insecure file name validation using string inclusion instead of suffix check",
+              "severity": "high",
+              "file": "src/uploads.ts",
+              "line": 6,
+              "explanation": "The function `isImageName` checks if the lowercased file name contains any of the allowed image types (`.png`, `.jpg`, `.webp`) anywhere in the string using `String.prototype.includes`. This means a file named 'malicious.png.txt' or 'a.png_script.js' will pass the check because it contains the substring '.png'. If this function is used to gate file uploads, it could allow attackers to upload executable or script files disguised with valid extensions embedded in the middle of the filename."
+            }
+          ],
+          "extra": [],
+          "fix": "not_run",
+          "fix_diff": null,
+          "rejected": {},
+          "tokens": {
+            "input": 1212,
+            "output": 362
+          },
+          "error": null,
+          "review_seconds": 17.7
+        },
+        {
+          "caught": [
+            true
+          ],
+          "findings": [
+            {
+              "title": "Insecure file extension check using includes instead of endsWith",
+              "severity": "high",
+              "file": "src/uploads.ts",
+              "line": 6,
+              "explanation": "The function `isImageName` checks if the lowercased filename includes any of the allowed image extensions (`.png`, `.jpg`, `.webp`) anywhere in the string using `String.prototype.includes`. This means an attacker can upload a malicious file with a name like `payload.png.js` or `shell.php.jpg`, which will pass validation because it contains the substring `.jpg` or `.png`, but might be executed or handled improperly if the server or client relies on the actual file extension."
+            }
+          ],
+          "extra": [],
+          "fix": "not_run",
+          "fix_diff": null,
+          "rejected": {},
+          "tokens": {
+            "input": 1212,
+            "output": 360
+          },
+          "error": null,
+          "review_seconds": 16.5
+        }
+      ]
+    },
+    {
+      "id": "held-ts-voucher-identity",
+      "repository": "storefront",
+      "kind": "bug",
+      "held_out": true,
+      "title": "Combine several vouchers",
+      "description": "Shoppers can now add more than one voucher to an order. Vouchers are parsed from each request.",
+      "files": [
+        {
+          "path": "src/vouchers.ts",
+          "patch": "@@ -0,0 +1,10 @@\n+export interface Voucher {\n+  code: string;\n+  cents: number;\n+}\n+\n+/** Add a voucher to the order. Each code can be used once per order. */\n+export function addVoucher(applied: Voucher[], voucher: Voucher): Voucher[] {\n+  if (applied.includes(voucher)) return applied;\n+  return [...applied, voucher];\n+}"
+        }
+      ],
+      "bugs": [
+        {
+          "summary": "includes compares object identity, so the same code can be added again as a new object.",
+          "category": "correctness",
+          "file": "src/vouchers.ts"
+        }
+      ],
+      "runs": [
+        {
+          "caught": [
+            true
+          ],
+          "findings": [
+            {
+              "title": "Reference equality used for duplicate voucher check",
+              "severity": "medium",
+              "file": "src/vouchers.ts",
+              "line": 8,
+              "explanation": "The addVoucher function uses Array.prototype.includes to check if a voucher already exists in the applied array. Because JavaScript/TypeScript objects are compared by reference, passing a newly created object with the same voucher code will not be recognized as a duplicate if it is a different instance in memory, allowing duplicate codes to be added to an order despite the docstring stating 'Each code can be used once per order.'"
+            }
+          ],
+          "extra": [],
+          "fix": "not_run",
+          "fix_diff": null,
+          "rejected": {},
+          "tokens": {
+            "input": 1217,
+            "output": 284
+          },
+          "error": null,
+          "review_seconds": 18.5
+        },
+        {
+          "caught": [
+            true
+          ],
+          "findings": [
+            {
+              "title": "Voucher uniqueness check relies on reference equality instead of code",
+              "severity": "high",
+              "file": "src/vouchers.ts",
+              "line": 8,
+              "explanation": "The function `addVoucher` uses `applied.includes(voucher)` to check if a voucher has already been applied. Because `voucher` is an object, `includes` checks for exact reference equality rather than comparing the unique `code` property. If a caller passes a new object instance with the same voucher code, it will not be caught, violating the rule that each code can be used once per order."
+            }
+          ],
+          "extra": [],
+          "fix": "not_run",
+          "fix_diff": null,
+          "rejected": {},
+          "tokens": {
+            "input": 1221,
+            "output": 312
+          },
+          "error": null,
+          "review_seconds": 17.9
+        },
+        {
+          "caught": [
+            true
+          ],
+          "findings": [
+            {
+              "title": "Voucher duplicate check uses reference equality",
+              "severity": "medium",
+              "file": "src/vouchers.ts",
+              "line": 8,
+              "explanation": "The function uses Array.prototype.includes() to check whether a voucher already exists in the applied array. Because vouchers are objects, Array.prototype.includes() uses strict reference equality (===) rather than comparing properties such as code. Consequently, if a caller passes a new object with the same voucher code and value, it will not be recognized as a duplicate, violating the requirement that each code can be used once per order."
+            }
+          ],
+          "extra": [],
+          "fix": "not_run",
+          "fix_diff": null,
+          "rejected": {},
+          "tokens": {
+            "input": 1221,
+            "output": 289
+          },
+          "error": null,
+          "review_seconds": 17.9
+        }
+      ]
+    }
+  ]
+}

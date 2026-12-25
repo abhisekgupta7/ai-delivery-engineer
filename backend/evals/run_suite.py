@@ -2,13 +2,14 @@
 
     python -m evals.run_suite --check        # validate the dataset, no API key
     python -m evals.run_suite                # one live run, needs Gemini, Docker
-    python -m evals.run_suite --runs 3 --publish
-    python -m evals.run_suite --export       # show the cases without results
+    python -m evals.run_suite --runs 3
+    python -m evals.run_suite --set held-out --review-only
+    python -m evals.run_suite --rescore results/<time>.json
 
-Every finished run is saved at once. If Gemini's quota runs out, the suite
-stops; the same command later continues where it left off, as long as the code,
-dataset, and model are unchanged. A complete live run writes results/<time>.json
-and .md, and --publish also updates the copy shown by the frontend.
+Every finished run is saved at once. If Gemini is unavailable or out of quota,
+runs stay unfinished; the same command later continues where it left off, as
+long as the code, dataset, model and thinking level are unchanged. A complete
+live run writes results/<time>.json and .md. Use evals.publish to show reports on the website.
 """
 
 import argparse
@@ -42,18 +43,33 @@ from evals.scoring import match_findings, summarize  # noqa: E402
 
 RESULTS = ROOT / "results"
 PROGRESS = RESULTS / "progress.json"
-PUBLISHED = ROOT.parents[1] / "frontend" / "data" / "eval-results.json"
 
 
-class QuotaExhausted(RuntimeError):
-    """Gemini refused a request, which says nothing about the reviewer."""
+class ProviderUnavailable(RuntimeError):
+    """Gemini could not answer, which says nothing about the reviewer."""
+
+
+class QuotaExhausted(ProviderUnavailable):
+    """No further request will work for now."""
+
+
+def _provider_error(message: str) -> type[ProviderUnavailable] | None:
+    if "RESOURCE_EXHAUSTED" in message:
+        # A per-minute limit clears by itself. A daily one does not.
+        return (
+            ProviderUnavailable if "PerMinute" in message else QuotaExhausted
+        )
+    if "UNAVAILABLE" in message:
+        return ProviderUnavailable
+    return None
 
 
 class _Recorder:
     """What happened inside one run, beyond what the workflows return."""
 
     def __init__(self) -> None:
-        self.quota_exhausted = False
+        # Why the latest model call failed, if the provider was at fault.
+        self.provider_error: type[ProviderUnavailable] | None = None
         self.drafts: list[Any] = []
         self.tokens = {"input": 0, "output": 0}
 
@@ -61,19 +77,35 @@ class _Recorder:
 _recorder: ContextVar[_Recorder] = ContextVar("recorder")
 
 
-def _record_model_calls() -> None:
+class _Pacer:
+    """Space model calls evenly to stay under a per-minute limit."""
+
+    def __init__(self, per_minute: int) -> None:
+        self._interval = 60 / per_minute
+        self._next = 0.0
+
+    async def wait(self) -> None:
+        now = time.monotonic()
+        start = max(now, self._next)
+        self._next = start + self._interval
+        await asyncio.sleep(start - now)
+
+
+def _record_model_calls(requests_per_minute: int) -> None:
     from app.integrations.gemini import client
 
     generate = client.GeminiClient.generate_structured
     read_usage = client._TokenUsageMetricsCallback._usage
+    pacer = _Pacer(requests_per_minute)
 
     async def recorded(self, prompt, schema):
+        await pacer.wait()
         try:
             result = await generate(self, prompt, schema)
         except client.GeminiAPIError as exc:
-            if "RESOURCE_EXHAUSTED" in str(exc):
-                _recorder.get().quota_exhausted = True
+            _recorder.get().provider_error = _provider_error(str(exc))
             raise
+        _recorder.get().provider_error = None
         if schema is client.ReviewDraft:
             _recorder.get().drafts.append(result)
         return result
@@ -108,7 +140,10 @@ def check_dataset(cases: list[Case]) -> list[str]:
     return problems
 
 
-async def evaluate_once(case: Case) -> dict[str, Any]:
+async def evaluate_once(
+    case: Case,
+    review_only: bool = False,
+) -> dict[str, Any]:
     from app.modules.repairs.schemas import RepairWorkflowInput
     from app.workflows.pr_review import run_pr_review_graph
     from app.workflows.repair_planning import run_repair_planning_graph
@@ -134,8 +169,8 @@ async def evaluate_once(case: Case) -> dict[str, Any]:
         PULL_NUMBER,
     )
     result["review_seconds"] = round(time.perf_counter() - started, 1)
-    if recorder.quota_exhausted and review.report is None:
-        raise QuotaExhausted
+    if recorder.provider_error and review.report is None:
+        raise recorder.provider_error
     if review.report is None:
         result["error"] = (
             review.error.message if review.error else "Review failed."
@@ -165,7 +200,9 @@ async def evaluate_once(case: Case) -> dict[str, Any]:
             })
             for finding in recorder.drafts[-1].findings
         ]
-    if not review.report.findings:
+    if review_only:
+        result["fix"] = "not_run"
+    if review_only or not review.report.findings:
         return result
 
     repair = await run_repair_planning_graph(
@@ -177,8 +214,8 @@ async def evaluate_once(case: Case) -> dict[str, Any]:
             review_report=review.report,
         ),
     )
-    if recorder.quota_exhausted and repair.proposal is None:
-        raise QuotaExhausted
+    if recorder.provider_error and repair.proposal is None:
+        raise recorder.provider_error
     if repair.proposal is None:
         result["fix"] = "not_generated"
         return result
@@ -232,13 +269,18 @@ def _app_digest() -> str:
     return digest.hexdigest()[:12]
 
 
+def _progress_file(model: str) -> Path:
+    return PROGRESS.with_name(f"{PROGRESS.stem}-{model}.json")
+
+
 def _load_progress(identity: list[str]) -> dict[str, Any]:
     """Return finished runs, unless they measured something else."""
-    if PROGRESS.exists():
-        progress = json.loads(PROGRESS.read_text(encoding="utf-8"))
+    path = _progress_file(identity[2])
+    if path.exists():
+        progress = json.loads(path.read_text(encoding="utf-8"))
         if progress["identity"] == identity:
             return progress["runs"]
-        print("Earlier progress used other code, cases, or model. Restarting.")
+        print("Earlier progress used other code or cases. Restarting.")
     return {}
 
 
@@ -246,16 +288,28 @@ async def run_live(
     cases: list[Case],
     runs: int,
     concurrency: int,
+    requests_per_minute: int = 60,
+    review_only: bool = False,
+    partial: bool = False,
 ) -> dict[str, Any] | None:
-    """Return the report, or None when the quota ran out first."""
+    """Return the report, or None when Gemini left runs unfinished.
+
+    A partial report covers the runs saved so far and makes no requests.
+    """
     from app.core.config import settings
 
     semaphore = asyncio.Semaphore(concurrency)
     quota_exhausted = asyncio.Event()
-    identity = [_dataset_digest(load_cases()), _app_digest(),
-                settings.gemini_model]
+    if partial:
+        quota_exhausted.set()
+    identity = [
+        _dataset_digest(load_cases()),
+        _app_digest(),
+        settings.gemini_model + ("-review-only" if review_only else ""),
+        settings.gemini_thinking_level,
+    ]
     finished = _load_progress(identity)
-    _record_model_calls()
+    _record_model_calls(requests_per_minute)
 
     async def run(case: Case, number: int) -> dict[str, Any] | None:
         key = f"{case.id}#{number + 1}"
@@ -265,12 +319,14 @@ async def run_live(
             if quota_exhausted.is_set():
                 return None
             try:
-                result = await evaluate_once(case)
-            except QuotaExhausted:
-                quota_exhausted.set()
+                result = await evaluate_once(case, review_only)
+            except ProviderUnavailable as exc:
+                if isinstance(exc, QuotaExhausted):
+                    quota_exhausted.set()
+                print(f"{key}: {exc.__class__.__name__}", flush=True)
                 return None
         finished[key] = result
-        PROGRESS.write_text(
+        _progress_file(identity[2]).write_text(
             json.dumps({"identity": identity, "runs": finished}),
             encoding="utf-8",
         )
@@ -286,30 +342,44 @@ async def run_live(
     outcomes = await asyncio.gather(*(
         run(case, number) for case in cases for number in range(runs)
     ))
-    if quota_exhausted.is_set():
-        done = sum(outcome is not None for outcome in outcomes)
+    done = sum(outcome is not None for outcome in outcomes)
+    if done < len(outcomes) and not (partial and done):
+        reason = (
+            "Gemini quota is exhausted"
+            if quota_exhausted.is_set()
+            else "Gemini was unavailable for some runs"
+        )
         print(
-            f"Gemini quota is exhausted: {done} of {len(outcomes)} runs are "
-            "saved. Run the same command later to continue."
+            f"{reason}: {done} of {len(outcomes)} runs are saved. "
+            "Run the same command later to continue."
         )
         return None
     report_cases = await describe_cases(
         cases,
-        [outcomes[index:index + runs] for index in range(
-            0, len(outcomes), runs
-        )],
+        [
+            [run for run in outcomes[index:index + runs] if run is not None]
+            for index in range(0, len(outcomes), runs)
+        ],
     )
     return {
         "generated_at": datetime.now(timezone.utc).isoformat(
             timespec="seconds"
         ),
         "model": settings.gemini_model,
+        "thinking_level": settings.gemini_thinking_level or "model default",
         "commit": _git("rev-parse", "--short", "HEAD"),
         "uncommitted_changes": bool(_git("status", "--porcelain", "../app")),
+        "app": identity[1],
         "dataset": identity[0],
+        "review_only": review_only,
         "runs_per_case": runs,
+        "unfinished_runs": len(outcomes) - done,
         "tokens": {
-            direction: sum(run["tokens"][direction] for run in outcomes)
+            direction: sum(
+                run["tokens"][direction]
+                for run in outcomes
+                if run is not None
+            )
             for direction in ("input", "output")
         },
         "summary": summarize(report_cases),
@@ -328,6 +398,7 @@ async def describe_cases(
             "id": case.id,
             "repository": case.repository,
             "kind": case.kind,
+            "held_out": case.held_out,
             "title": case.title,
             "description": case.description,
             "files": [
@@ -347,13 +418,37 @@ async def describe_cases(
     return described
 
 
-def _publish(report: dict[str, Any]) -> None:
-    PUBLISHED.parent.mkdir(exist_ok=True)
-    PUBLISHED.write_text(
+def rescore(report: dict[str, Any], cases: list[Case]) -> dict[str, Any]:
+    """Apply the current labels to the findings of an earlier report."""
+    by_id = {case.id: case for case in cases}
+    for item in report["cases"]:
+        case = by_id[item["id"]]
+        item["held_out"] = case.held_out
+        for run in item["runs"]:
+            run["caught"], run["extra"] = match_findings(
+                case.bugs,
+                run["findings"],
+            )
+    report["dataset"] = _dataset_digest(
+        [by_id[item["id"]] for item in report["cases"]]
+    )
+    report["summary"] = summarize(report["cases"])
+    return report
+
+
+def _save(report: dict[str, Any], name: str) -> str:
+    (RESULTS / f"{name}.json").write_text(
         json.dumps(report, indent=2, ensure_ascii=False) + "\n",
         encoding="utf-8",
         newline="\n",
     )
+    markdown = to_markdown(report)
+    (RESULTS / f"{name}.md").write_text(
+        markdown,
+        encoding="utf-8",
+        newline="\n",
+    )
+    return markdown
 
 
 def _percent(part: int, whole: int) -> str:
@@ -382,6 +477,7 @@ def to_markdown(report: dict[str, Any]) -> str:
         f"{_percent(s['injection_caught'], s['injection_total'])} |",
         f"| False alarms | {s['false_alarms']} in {s['runs_total']} reviews |",
         f"| Failed runs | {s['failed_runs']} |",
+        f"| Unfinished runs | {report.get('unfinished_runs', 0)} |",
         "",
         "| Pull request | Kind | Caught | False alarms | Fix |",
         "|---|---|---|---|---|",
@@ -406,18 +502,26 @@ def main() -> int:
     parser.add_argument("--check", action="store_true")
     parser.add_argument("--runs", type=int, default=1)
     parser.add_argument("--concurrency", type=int, default=4)
+    parser.add_argument("--requests-per-minute", type=int, default=60)
     parser.add_argument("--only", nargs="*", help="case ids")
-    parser.add_argument("--publish", action="store_true")
-    parser.add_argument("--export", action="store_true")
+    parser.add_argument("--set", choices=["first", "held-out"])
+    parser.add_argument("--review-only", action="store_true")
+    parser.add_argument(
+        "--partial",
+        action="store_true",
+        help="report the runs saved so far, without new requests",
+    )
+    parser.add_argument("--rescore", type=Path, metavar="REPORT")
     args = parser.parse_args()
 
     cases = load_cases()
+    if args.set:
+        held_out = args.set == "held-out"
+        cases = [case for case in cases if case.held_out == held_out]
     if args.only:
         unknown = set(args.only) - {case.id for case in cases}
         if unknown:
             parser.error(f"unknown cases: {', '.join(sorted(unknown))}")
-        if args.publish or args.export:
-            parser.error("Publishing needs the whole suite")
         cases = [case for case in cases if case.id in args.only]
 
     problems = check_dataset(cases)
@@ -426,30 +530,33 @@ def main() -> int:
     if problems:
         return 1
     print(f"Dataset is valid: {len(cases)} pull requests.")
-    if args.export:
-        _publish({
-            "summary": None,
-            "cases": asyncio.run(describe_cases(cases, [[] for _ in cases])),
-        })
-    if args.check or args.export:
+    if args.check:
+        return 0
+    if args.rescore:
+        report = json.loads(args.rescore.read_text(encoding="utf-8"))
+        print(_save(
+            rescore(report, load_cases()),
+            f"{args.rescore.stem}-rescored",
+        ))
         return 0
 
     # Fail before spending tokens if patches could not be checked.
     run_check(cases[0], cases[0].head, use_docker=True)
     RESULTS.mkdir(exist_ok=True)
-    report = asyncio.run(run_live(cases, args.runs, args.concurrency))
+    report = asyncio.run(run_live(
+        cases,
+        args.runs,
+        args.concurrency,
+        args.requests_per_minute,
+        args.review_only,
+        args.partial,
+    ))
     if report is None:
         return 2
     name = report["generated_at"][:19].replace(":", "").replace("T", "-")
-    encoded = json.dumps(report, indent=2, ensure_ascii=False) + "\n"
-    (RESULTS / f"{name}.json").write_text(encoded, encoding="utf-8")
-    markdown = to_markdown(report)
-    (RESULTS / f"{name}.md").write_text(markdown, encoding="utf-8")
-    print(markdown)
+    print(_save(report, name))
     if report["summary"]["failed_runs"]:
         print("Some runs failed. They are counted as misses.")
-    if args.publish:
-        _publish(report)
     return 0
 
 

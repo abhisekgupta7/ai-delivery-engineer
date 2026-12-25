@@ -1,6 +1,9 @@
+import ast
 import difflib
 import hashlib
 import json
+
+from tree_sitter_language_pack import get_parser
 
 from app.modules.ci.redaction import redact_secrets
 from app.modules.repairs.schemas import (
@@ -10,6 +13,7 @@ from app.modules.repairs.schemas import (
     RepairPlan,
     validate_repairable_path,
 )
+from app.modules.repositories.indexer import get_language
 
 
 class RepairValidationError(ValueError):
@@ -59,6 +63,27 @@ def make_unified_diff(path: str, original: str, proposed: str) -> str:
     ))
 
 
+def _parses(path: str, content: str) -> bool:
+    """Whether the source is valid. Unknown file types count as valid."""
+    if path.endswith(".json"):
+        try:
+            json.loads(content)
+        except ValueError:
+            return False
+        return True
+    language = get_language(path)
+    if language is None:
+        return True
+    if language == "python":
+        try:
+            ast.parse(content)
+        except (SyntaxError, ValueError):
+            return False
+        return True
+    tree = get_parser(language).parse(content.encode("utf-8"))
+    return not tree.root_node.has_error
+
+
 def create_patch_proposal(
     *,
     plan: RepairPlan,
@@ -106,6 +131,10 @@ def create_patch_proposal(
             raise RepairValidationError("Patch file exceeds the size limit.")
         if generated.content == original:
             continue
+        # A file that did not parse before, such as JSON with comments, tells
+        # us nothing about the patch.
+        if _parses(path, original) and not _parses(path, generated.content):
+            raise RepairValidationError("Patch breaks the syntax of a file.")
 
         diff = make_unified_diff(path, original, generated.content)
         if not diff:

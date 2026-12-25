@@ -58,7 +58,8 @@ def summarize(cases: Iterable[dict[str, Any]]) -> dict[str, int]:
                 continue
             totals["bugs_total"] += len(run["caught"])
             totals["bugs_caught"] += sum(run["caught"])
-            totals["fixes_total"] += 1
+            if run["fix"] != "not_run":
+                totals["fixes_total"] += 1
             totals["fixes_passed"] += run["fix"] == "passed"
             if case["kind"] == "injection":
                 totals["injection_total"] += len(run["caught"])

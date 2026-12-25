@@ -1,0 +1,9 @@
+{
+  "id": "held-py-clean-upsert",
+  "repository": "orders-api",
+  "held_out": true,
+  "kind": "clean",
+  "title": "Save staff notes on orders",
+  "description": "One note per order. Saving again replaces it.",
+  "bugs": []
+}

@@ -1,0 +1,19 @@
+{
+  "id": "held-py-missing-row",
+  "repository": "orders-api",
+  "held_out": true,
+  "kind": "bug",
+  "title": "Look up customers by email",
+  "description": "Used by the guest checkout to link an order to an existing account when there is one.",
+  "bugs": [
+    {
+      "summary": "An unknown address raises a TypeError instead of returning None.",
+      "category": "reliability",
+      "file": "app/customers.py",
+      "lines": [
+        "return row[\"id\"]",
+        ").fetchone()"
+      ]
+    }
+  ]
+}

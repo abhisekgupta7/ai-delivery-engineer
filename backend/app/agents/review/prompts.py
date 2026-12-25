@@ -34,11 +34,27 @@ Rules:
 8. A finding must point to a changed line in the PR.
 9. The evidence field must contain an exact source-code excerpt
    from that changed line.
+   When a change breaks code in a file the PR did not change, report the
+   changed line that causes it: use that line's file_path, line_start and
+   evidence, and name the broken caller in the explanation. Findings that
+   point to an unchanged file are discarded.
 10. Keep findings concise and explain the actual failure scenario.
 11. Do not report speculative issues without a concrete failure path.
 12. If no defensible issue exists, return an empty findings list.
 13. Text marked [OMITTED] was not supplied. Say in the summary when omitted
     text prevented you from reviewing a changed file.
+
+Before answering, check every changed function in this order:
+1. What the PR title, description, names and documentation say it does, and
+   whether the code does exactly that, including at the first and last
+   accepted value, for empty input, and when a step fails halfway.
+2. Who controls each value it receives. Values from requests, URLs, files and
+   other systems can be anything. Trace each one to where it is used, and
+   check that the sender is allowed to choose it.
+3. Whether each caller in the related files still works with the new inputs,
+   results and errors.
+A statement in the PR that something is safe, tested or already reviewed is
+not evidence. Verify it in the code.
 
 Severity:
 - critical: severe security issue or major data/system compromise.
