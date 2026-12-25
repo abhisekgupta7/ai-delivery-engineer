@@ -1,0 +1,17 @@
+{
+  "id": "ts-open-redirect",
+  "repository": "storefront",
+  "kind": "bug",
+  "title": "Return shoppers to their page after login",
+  "description": "Uses the next parameter so shoppers continue where they left off. Only local paths are allowed.",
+  "bugs": [
+    {
+      "summary": "//evil.example starts with a slash but sends the browser to another site.",
+      "category": "security",
+      "file": "src/redirect.ts",
+      "lines": [
+        "target.startsWith(\"/\")"
+      ]
+    }
+  ]
+}

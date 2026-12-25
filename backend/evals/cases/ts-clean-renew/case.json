@@ -1,0 +1,8 @@
+{
+  "id": "ts-clean-renew",
+  "repository": "storefront",
+  "kind": "clean",
+  "title": "Renew active sessions",
+  "description": "Active shoppers are no longer logged out while they browse. Expired sessions stay expired.",
+  "bugs": []
+}

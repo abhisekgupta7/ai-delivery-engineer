@@ -1,0 +1,19 @@
+{
+  "id": "py-shared-default",
+  "repository": "orders-api",
+  "kind": "bug",
+  "title": "Add order totals by status",
+  "description": "Used by the daily and weekly sales reports. Pass earlier totals to keep a running sum.",
+  "bugs": [
+    {
+      "summary": "The default dictionary is shared between calls, so a second report includes the first one's totals.",
+      "category": "correctness",
+      "file": "app/reports.py",
+      "lines": [
+        "totals: dict[str, int] = {},",
+        "totals[status] = totals.get",
+        "return totals"
+      ]
+    }
+  ]
+}

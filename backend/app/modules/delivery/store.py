@@ -19,6 +19,7 @@ from app.db.models import (
 from app.modules.ci.redaction import redact_secrets
 from app.modules.delivery.schemas import (
     DeliveryJob,
+    DeliveryJobSummary,
     DeliveryReport,
     DeliveryRequest,
     DeliveryStatus,
@@ -68,6 +69,26 @@ def _job_model(record: DeliveryJobRecord) -> DeliveryJob:
         last_error_category=record.last_error_category,
         created_at=record.created_at,
         updated_at=record.updated_at,
+    )
+
+
+def _job_summary(record: DeliveryJobRecord) -> DeliveryJobSummary:
+    request = record.request
+    report = record.report or {}
+    return DeliveryJobSummary(
+        job_id=record.job_id,
+        status=record.status,
+        repository=f"{request['owner']}/{request['repo']}",
+        pull_number=request.get("pull_number"),
+        target_ref=request.get("target_ref"),
+        source_commit_sha=record.source_commit_sha,
+        trigger="ci_failure" if request.get("ci_event") else "pull_request",
+        findings=sum(
+            len((report.get(name) or {}).get("findings", []))
+            for name in ("review_report", "ci_report")
+        ),
+        has_proposed_fix=report.get("patch_proposal") is not None,
+        created_at=record.created_at,
     )
 
 
@@ -244,6 +265,21 @@ class SqlAlchemyDeliveryStore:
             if record is None:
                 raise DeliveryJobNotFound("Delivery job was not found.")
             return _job_model(record)
+
+    def list_recent(
+        self,
+        *,
+        organization_id: str,
+        limit: int,
+    ) -> list[DeliveryJobSummary]:
+        with self._sessions() as session:
+            records = session.scalars(
+                select(DeliveryJobRecord)
+                .where(DeliveryJobRecord.organization_id == organization_id)
+                .order_by(DeliveryJobRecord.created_at.desc())
+                .limit(limit)
+            )
+            return [_job_summary(record) for record in records]
 
     def claim_next(
         self,

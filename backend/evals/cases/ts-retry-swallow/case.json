@@ -1,0 +1,23 @@
+{
+  "id": "ts-retry-swallow",
+  "repository": "storefront",
+  "kind": "bug",
+  "title": "Retry failed payment requests",
+  "description": "The payment provider drops a small share of requests. Retrying them fixes most failures.",
+  "bugs": [
+    {
+      "summary": "When every attempt fails the error is swallowed and undefined is returned, so callers treat it as success.",
+      "category": "reliability",
+      "file": "src/retry.ts",
+      "lines": [
+        "Promise<T | undefined>",
+        "for (let attempt = 1;",
+        "return await request();",
+        "} catch (error) {",
+        "console.warn(",
+        "    }\n  }\n}",
+        "  }\n}"
+      ]
+    }
+  ]
+}

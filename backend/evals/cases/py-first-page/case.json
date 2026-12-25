@@ -1,0 +1,17 @@
+{
+  "id": "py-first-page",
+  "repository": "orders-api",
+  "kind": "bug",
+  "title": "Add page_count and tidy page_bounds",
+  "description": "The order list needs the number of pages. Also simplifies page_bounds; behaviour is unchanged.",
+  "bugs": [
+    {
+      "summary": "Pages start at 1, but the new offset skips the whole first page.",
+      "category": "correctness",
+      "file": "app/pagination.py",
+      "lines": [
+        "offset = max(page, 0) * limit"
+      ]
+    }
+  ]
+}

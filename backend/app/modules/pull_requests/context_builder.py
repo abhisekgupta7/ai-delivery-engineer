@@ -367,6 +367,7 @@ async def build_pull_request_context(
         owner=owner,
         repo=repo,
         ref=head_sha,
+        allow_missing=True,
     )
 
     # 4. Retrieve commit-consistent shared repository intelligence.

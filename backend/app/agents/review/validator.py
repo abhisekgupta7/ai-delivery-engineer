@@ -10,6 +10,39 @@ from app.modules.reviews.schemas import (
 from app.modules.pull_requests.diff_utils import extract_added_lines
 
 
+_MIN_EVIDENCE_CHARS = 8
+
+
+def _locate_evidence(
+    finding: ReviewFinding,
+    added_lines: dict[int, str],
+) -> tuple[int, str] | None:
+    """Return the added line that the finding quotes.
+
+    Models quote code more reliably than they count lines, so a quote that is
+    really in the diff may correct a wrong line number. A quote that is not on
+    an added line is never accepted.
+    """
+    evidence = finding.evidence.strip()
+    if evidence and evidence in added_lines.get(finding.line_start, ""):
+        return finding.line_start, evidence
+
+    matches = []
+    for quoted in evidence.splitlines():
+        quoted = quoted.strip()
+        if len(quoted) < _MIN_EVIDENCE_CHARS:
+            continue
+        matches.extend(
+            (abs(number - finding.line_start), number, quoted)
+            for number, source in added_lines.items()
+            if quoted in source
+        )
+    if not matches:
+        return None
+    _, number, quoted = min(matches)
+    return number, quoted
+
+
 def validate_findings(
     draft: ReviewDraft,
     context: dict[str, Any],
@@ -40,22 +73,22 @@ def validate_findings(
             rejected_reasons["file_removed"] += 1
             continue
 
-        if finding.line_start != finding.line_end:
-            rejected_reasons["multi_line_location_not_supported"] += 1
-            continue
-
         added_lines = extract_added_lines(file.get("patch"))
-        source_line = added_lines.get(finding.line_start)
-
-        if source_line is None:
-            rejected_reasons["line_not_added_in_diff"] += 1
+        located = _locate_evidence(finding, added_lines)
+        if located is None:
+            rejected_reasons[
+                "evidence_does_not_match_source"
+                if finding.line_start in added_lines
+                else "line_not_added_in_diff"
+            ] += 1
             continue
 
-        evidence = finding.evidence.strip()
-
-        if not evidence or evidence not in source_line:
-            rejected_reasons["evidence_does_not_match_source"] += 1
-            continue
+        line, evidence = located
+        finding = finding.model_copy(update={
+            "line_start": line,
+            "line_end": line,
+            "evidence": evidence,
+        })
 
         key = (
             finding.file_path,

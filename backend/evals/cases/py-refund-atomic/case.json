@@ -1,0 +1,20 @@
+{
+  "id": "py-refund-atomic",
+  "repository": "orders-api",
+  "kind": "bug",
+  "title": "Add order refunds",
+  "description": "Marks a paid order as refunded and puts the items back in stock.",
+  "bugs": [
+    {
+      "summary": "The refund is committed before stock is restored. If restoring stock fails, the order stays refunded with stock missing.",
+      "category": "reliability",
+      "file": "app/refunds.py",
+      "lines": [
+        "    db.commit()\n    change_stock",
+        "change_stock(db, order[\"product_id\"], order[\"quantity\"])",
+        "UPDATE orders SET status = 'refunded'",
+        "    db.commit()\n    return"
+      ]
+    }
+  ]
+}

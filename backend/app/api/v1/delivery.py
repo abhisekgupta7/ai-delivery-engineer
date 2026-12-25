@@ -2,13 +2,17 @@ import asyncio
 import logging
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Response
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.api.v1.dependencies import current_organization, current_principal, require_roles
 from app.integrations.github.auth import get_installation_access_token
 from app.integrations.github.client import GitHubAPIError, GitHubClient
-from app.modules.delivery.schemas import DeliveryJob, DeliveryRequest
+from app.modules.delivery.schemas import (
+    DeliveryJob,
+    DeliveryJobSummary,
+    DeliveryRequest,
+)
 from app.modules.delivery.service import (
     DeliveryJobNotFound,
     cancel_delivery_job,
@@ -135,6 +139,28 @@ def submit_delivery_job(
         logger.error(
             "Delivery job persistence failed",
             extra={"error_category": "database_error"},
+        )
+        raise HTTPException(
+            status_code=503,
+            detail="Persistent delivery storage is unavailable.",
+        ) from None
+
+
+@router.get("/jobs", response_model=list[DeliveryJobSummary])
+def list_delivery_jobs(
+    limit: int = Query(default=30, ge=1, le=100),
+    organization: OrganizationContext = Depends(current_organization),
+):
+    """List the organization's newest jobs, without their full reports."""
+    try:
+        return get_delivery_store().list_recent(
+            organization_id=organization.organization_id,
+            limit=limit,
+        )
+    except (RuntimeError, SQLAlchemyError) as exc:
+        logger.error(
+            "Delivery job listing failed",
+            extra={"error_category": exc.__class__.__name__},
         )
         raise HTTPException(
             status_code=503,

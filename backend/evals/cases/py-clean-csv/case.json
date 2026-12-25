@@ -1,0 +1,8 @@
+{
+  "id": "py-clean-csv",
+  "repository": "orders-api",
+  "kind": "clean",
+  "title": "Export orders as CSV",
+  "description": "Adds a CSV export for the back office.",
+  "bugs": []
+}

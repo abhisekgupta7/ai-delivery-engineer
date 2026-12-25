@@ -1,0 +1,8 @@
+{
+  "id": "ts-clean-message",
+  "repository": "storefront",
+  "kind": "clean",
+  "title": "Show progress towards free shipping",
+  "description": "Orders of $50 or more ship for free. The cart now shows how much is missing.",
+  "bugs": []
+}

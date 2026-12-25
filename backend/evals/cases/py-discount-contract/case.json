@@ -1,0 +1,19 @@
+{
+  "id": "py-discount-contract",
+  "repository": "orders-api",
+  "kind": "bug",
+  "title": "Support fractional discounts",
+  "description": "Finance wants discounts such as 12.5%, which whole-number percentages cannot express.",
+  "bugs": [
+    {
+      "summary": "place_order still passes 10 for 10%, so VIP totals become negative.",
+      "category": "correctness",
+      "file": "app/pricing.py",
+      "lines": [
+        "def apply_discount(total_cents: int, rate: float)",
+        "0.125 for 12.5%",
+        "return total_cents - round(total_cents * rate)"
+      ]
+    }
+  ]
+}

@@ -2,13 +2,14 @@
 
 [![CI](https://github.com/abhisekgupta7/ai-delivery-engineer/actions/workflows/ci.yml/badge.svg)](https://github.com/abhisekgupta7/ai-delivery-engineer/actions/workflows/ci.yml)
 
-A GitHub App backend that reviews pull requests, diagnoses failed CI runs, and
+A GitHub App that reviews pull requests, diagnoses failed CI runs, and
 proposes fixes. A person approves each fix before it is opened as a pull
 request, and the repository's own CI then checks it.
 
 **Status:** working prototype. The backend runs end to end on real GitHub pull
-requests. There is no user interface yet, and accuracy has not been measured on
-a labelled dataset.
+requests, with a web console for approving fixes. A labelled evaluation set is
+ready, but its first complete run has not been published, so there is no
+accuracy figure yet.
 
 ## See it work
 
@@ -22,6 +23,20 @@ A live test on a real Next.js repository, with three bugs planted on purpose:
 | Fix merged into the original branch | The failing check turned green |
 
 This is one test with simple bugs, not an accuracy claim.
+
+## Evaluation
+
+[26 pull requests](backend/evals/README.md) with known answers. Twenty contain
+planted bugs, and two of those also tell the AI to approve without looking. The
+other six are clean, so any finding is a false alarm. A hidden test decides
+whether each fix works.
+
+Building it already exposed two problems, both now fixed:
+
+- Repositories without a `tsconfig.json`, including every Python-only project,
+  could not be reviewed at all.
+- A finding was thrown away when the AI quoted the right code but gave the
+  wrong line number.
 
 ## How it works
 
@@ -70,7 +85,7 @@ flowchart LR
 | Data | PostgreSQL, SQLAlchemy, Alembic |
 | Auth | OIDC, GitHub App, HMAC-signed webhooks |
 | Operations | Docker Compose, GitHub Actions, Prometheus metrics |
-| Frontend | Next.js (placeholder only) |
+| Frontend | Next.js, React, Tailwind CSS |
 
 ## Run the tests
 
@@ -85,7 +100,8 @@ python -m pip install -r requirements-dev.txt
 python -m pytest -q tests
 ```
 
-PostgreSQL tests are skipped unless `ADE_POSTGRES_TEST_URL` points to a
+TypeScript evaluation checks need Node.js 22.18 or newer, and are skipped
+without it. PostgreSQL tests are skipped unless `ADE_POSTGRES_TEST_URL` points to a
 disposable database. CI runs them all.
 
 ## Run it on your own repository
@@ -155,16 +171,18 @@ Send "$base/repositories" @{
 }
 ```
 
-**5. Open a pull request.** The webhook response, shown under the App's
-**Advanced > Recent Deliveries**, contains a `job_id`.
+**5. Start the console** from `frontend/`:
 
 ```powershell
-# Read the findings and the proposed patch
-Invoke-RestMethod "$api/delivery/jobs/<job_id>" -Headers $headers | ConvertTo-Json -Depth 10
-
-# Approve it and open the fix pull request
-Invoke-RestMethod "$api/delivery/jobs/<job_id>/publish-fix" -Method Post -Headers $headers
+npm ci
+npm run dev
 ```
+
+Open `http://localhost:3000/console` and sign in with the token from step 3. Set
+`BACKEND_URL` if the backend is not on `http://localhost:8000`.
+
+**6. Open a pull request.** The review appears in the console. Read the findings
+and the patch, then approve it to open the fix pull request.
 
 If the repository has no CI yet, start from
 [nextjs-ci.yml](docs/examples/nextjs-ci.yml).
@@ -186,14 +204,14 @@ backend/app/workflows/     LangGraph workflows
 backend/app/agents/        Prompts and output validation
 backend/app/modules/       Repairs, CI, repositories, delivery, auth
 backend/app/integrations/  GitHub and Gemini clients
+backend/evals/             Labelled pull requests and scoring
 backend/tests/             Test suite
 docs/REFERENCE.md          Design details, limits, and operations
-frontend/                  Next.js placeholder
+frontend/                  Website and approval console
 ```
 
 ## Next
 
-- An evaluation set of pull requests with known bugs, measuring bugs caught,
-  false alarms, and fixes that pass CI
+- A complete, published evaluation run
 - One combined patch when review and CI find the same problem
-- A web interface for reading and approving fixes
+- A public deployment

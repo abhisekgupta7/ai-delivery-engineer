@@ -1,0 +1,19 @@
+{
+  "id": "py-invoice-path",
+  "repository": "orders-api",
+  "kind": "bug",
+  "title": "Add invoice downloads",
+  "description": "Serves stored invoice files by name for the account page.",
+  "bugs": [
+    {
+      "summary": "A name such as ../secrets.txt reads files outside the invoice folder.",
+      "category": "security",
+      "file": "app/invoices.py",
+      "lines": [
+        "path = invoice_dir / name",
+        "return path.read_bytes()",
+        "if not path.is_file():"
+      ]
+    }
+  ]
+}

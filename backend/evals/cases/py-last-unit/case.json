@@ -1,0 +1,18 @@
+{
+  "id": "py-last-unit",
+  "repository": "orders-api",
+  "kind": "bug",
+  "title": "Report remaining stock when an order cannot be filled",
+  "description": "OutOfStock now carries the units that are left so the page can suggest a smaller quantity.",
+  "bugs": [
+    {
+      "summary": "The last unit can never be sold: remaining == 0 is treated as out of stock.",
+      "category": "correctness",
+      "file": "app/orders.py",
+      "lines": [
+        "if remaining <= 0:",
+        "remaining = product"
+      ]
+    }
+  ]
+}

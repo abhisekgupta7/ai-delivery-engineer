@@ -1,0 +1,21 @@
+{
+  "id": "py-cancel-ownership",
+  "repository": "orders-api",
+  "kind": "bug",
+  "title": "Let customers cancel pending orders",
+  "description": "Adds cancel_order for the order details page. Only pending orders can be cancelled.",
+  "bugs": [
+    {
+      "summary": "Any customer can cancel another customer's order because ownership is never checked.",
+      "category": "security",
+      "file": "app/orders.py",
+      "lines": [
+        "customer_id: int,\n    order_id: int,\n) -> None:",
+        "UPDATE orders SET status = 'cancelled'",
+        "WHERE id = ? AND status = 'pending'",
+        "            (order_id,),\n        )\n    if cursor",
+        "def cancel_order("
+      ]
+    }
+  ]
+}
