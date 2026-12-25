@@ -1,0 +1,25 @@
+{
+  "id": "ts-two-bugs",
+  "repository": "storefront",
+  "kind": "bug",
+  "title": "Gift vouchers and session warning",
+  "description": "Adds gift vouchers to the cart and the number of minutes left for the session warning.",
+  "bugs": [
+    {
+      "summary": "Milliseconds are divided by 60 instead of 60,000, so the minutes are 1,000 times too high.",
+      "category": "correctness",
+      "file": "src/session.ts",
+      "lines": [
+        "Math.floor((session.expiresAt - now) / 60)"
+      ]
+    },
+    {
+      "summary": "A voucher larger than the subtotal gives a negative total.",
+      "category": "correctness",
+      "file": "src/cart.ts",
+      "lines": [
+        "return subtotalCents(items) - voucherCents;"
+      ]
+    }
+  ]
+}

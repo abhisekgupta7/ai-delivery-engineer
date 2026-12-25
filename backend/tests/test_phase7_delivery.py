@@ -974,3 +974,61 @@ def _delivery_report(request, *, status, outcomes):
         completed_at=now,
         outcomes=outcomes,
     )
+
+
+def test_job_list_is_newest_first_and_scoped_to_the_organization(
+    delivery_store,
+    monkeypatch,
+):
+    store, sessions, _ = delivery_store
+    other_org = "22222222-2222-4222-8222-222222222222"
+    with sessions.begin() as session:
+        session.add(PlatformOrganizationRecord(
+            organization_id=other_org,
+            slug="other-org",
+            max_concurrent_jobs=2,
+            daily_job_limit=100,
+            created_by_issuer="https://issuer.test",
+            created_by_subject="other-admin",
+        ))
+    review, _ = _create_job(store, _request(), "review-job")
+    ci_job, _ = _create_job(
+        store,
+        _request(pull_number=None, run_review=False, ci_event=_ci_event()),
+        "ci-failure-job",
+    )
+    with sessions.begin() as session:
+        record = session.get(DeliveryJobRecord, str(review.job_id))
+        record.created_at -= timedelta(minutes=1)
+        record.report = {
+            "review_report": {"findings": [{}, {}]},
+            "patch_proposal": {},
+        }
+
+    monkeypatch.setattr(delivery_api, "get_delivery_store", lambda: store)
+    organization = {"id": TEST_ORG_ID}
+    app = FastAPI()
+    app.include_router(delivery_api.router, prefix="/api/v1/delivery")
+    app.dependency_overrides[current_organization] = lambda: (
+        OrganizationContext(
+            organization_id=organization["id"],
+            slug="any",
+            role=OrganizationRole.VIEWER,
+            max_concurrent_jobs=2,
+            daily_job_limit=100,
+        )
+    )
+    client = TestClient(app)
+    jobs = client.get("/api/v1/delivery/jobs").json()
+    assert [job["job_id"] for job in jobs] == [
+        str(ci_job.job_id),
+        str(review.job_id),
+    ]
+    assert jobs[0]["trigger"] == "ci_failure"
+    assert jobs[1]["trigger"] == "pull_request"
+    assert jobs[1]["repository"] == "example/sample"
+    assert jobs[1]["findings"] == 2
+    assert jobs[1]["has_proposed_fix"] is True
+    assert len(client.get("/api/v1/delivery/jobs?limit=1").json()) == 1
+    organization["id"] = other_org
+    assert client.get("/api/v1/delivery/jobs").json() == []

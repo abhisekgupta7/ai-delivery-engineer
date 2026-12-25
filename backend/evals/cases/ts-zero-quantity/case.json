@@ -1,0 +1,17 @@
+{
+  "id": "ts-zero-quantity",
+  "repository": "storefront",
+  "kind": "bug",
+  "title": "Edit items in the cart",
+  "description": "Shoppers can change a quantity in the cart, or set it to 0 to remove the item.",
+  "bugs": [
+    {
+      "summary": "A quantity of 0 is falsy, so the old quantity is kept and the item cannot be removed.",
+      "category": "correctness",
+      "file": "src/cart.ts",
+      "lines": [
+        "quantity: update.quantity || entry.quantity,"
+      ]
+    }
+  ]
+}

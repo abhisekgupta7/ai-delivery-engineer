@@ -1,0 +1,17 @@
+{
+  "id": "ts-missing-await",
+  "repository": "storefront",
+  "kind": "bug",
+  "title": "Check stock during checkout",
+  "description": "Stops checkout when any item in the cart is no longer available.",
+  "bugs": [
+    {
+      "summary": "isInStock returns a promise, which is always truthy, so the stock check never fails.",
+      "category": "correctness",
+      "file": "src/checkout.ts",
+      "lines": [
+        "if (!isInStock("
+      ]
+    }
+  ]
+}

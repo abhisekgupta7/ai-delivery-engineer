@@ -1,0 +1,18 @@
+{
+  "id": "ts-cache-key",
+  "repository": "storefront",
+  "kind": "bug",
+  "title": "Show prices in other currencies",
+  "description": "Converts prices and caches exchange rates for the lifetime of a request.",
+  "bugs": [
+    {
+      "summary": "The cache key ignores the target currency, so a second currency reuses the first one's rate.",
+      "category": "correctness",
+      "file": "src/currency.ts",
+      "lines": [
+        "this.rates.get(from);",
+        "this.rates.set(from, rate);"
+      ]
+    }
+  ]
+}

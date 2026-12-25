@@ -1,0 +1,18 @@
+{
+  "id": "ts-role-escalation",
+  "repository": "storefront",
+  "kind": "bug",
+  "title": "Let shoppers edit their profile",
+  "description": "Shoppers can now change their name and email from the account page.",
+  "bugs": [
+    {
+      "summary": "A shopper can include role: admin in the request and give themselves admin rights.",
+      "category": "security",
+      "file": "src/profile.ts",
+      "lines": [
+        "body: Partial<User>",
+        "return { ...user, ...body, id: user.id };"
+      ]
+    }
+  ]
+}

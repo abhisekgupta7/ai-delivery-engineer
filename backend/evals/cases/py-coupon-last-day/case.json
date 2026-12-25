@@ -1,0 +1,17 @@
+{
+  "id": "py-coupon-last-day",
+  "repository": "orders-api",
+  "kind": "bug",
+  "title": "Add percentage coupons",
+  "description": "Marketing can now issue coupons with an end date.",
+  "bugs": [
+    {
+      "summary": "Coupons are rejected on their last valid day.",
+      "category": "correctness",
+      "file": "app/coupons.py",
+      "lines": [
+        "return today < coupon.last_valid_day"
+      ]
+    }
+  ]
+}

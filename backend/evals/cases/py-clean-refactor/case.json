@@ -1,0 +1,8 @@
+{
+  "id": "py-clean-refactor",
+  "repository": "orders-api",
+  "kind": "clean",
+  "title": "Extract quantity validation",
+  "description": "Moves the quantity check into a helper so the upcoming order editing can reuse it. No behaviour change.",
+  "bugs": []
+}

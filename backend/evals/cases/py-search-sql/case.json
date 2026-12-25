@@ -1,0 +1,17 @@
+{
+  "id": "py-search-sql",
+  "repository": "orders-api",
+  "kind": "bug",
+  "title": "Add product search",
+  "description": "Lets shoppers search products by name from the search box.",
+  "bugs": [
+    {
+      "summary": "Shopper text is placed directly in the SQL query, allowing SQL injection.",
+      "category": "security",
+      "file": "app/products.py",
+      "lines": [
+        "WHERE name LIKE '%{text}%'"
+      ]
+    }
+  ]
+}

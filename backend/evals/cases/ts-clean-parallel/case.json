@@ -1,0 +1,8 @@
+{
+  "id": "ts-clean-parallel",
+  "repository": "storefront",
+  "kind": "clean",
+  "title": "List unavailable items in the cart",
+  "description": "Checks all items in parallel so the cart page can mark what is sold out. Carts hold at most 50 items.",
+  "bugs": []
+}

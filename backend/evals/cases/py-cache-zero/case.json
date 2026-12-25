@@ -1,0 +1,17 @@
+{
+  "id": "py-cache-zero",
+  "repository": "orders-api",
+  "kind": "bug",
+  "title": "Add get_or_load to the cache",
+  "description": "Stock counts are slow to compute, so callers can now cache them in one step.",
+  "bugs": [
+    {
+      "summary": "Cached 0, empty, or False values count as missing, so load runs on every call.",
+      "category": "performance",
+      "file": "app/cache.py",
+      "lines": [
+        "if not value:"
+      ]
+    }
+  ]
+}

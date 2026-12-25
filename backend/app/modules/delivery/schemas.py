@@ -1,6 +1,7 @@
 import re
 from datetime import datetime
 from enum import Enum
+from typing import Literal
 from uuid import UUID, uuid4
 
 from pydantic import (
@@ -248,6 +249,21 @@ class DeliveryReport(BaseModel):
         ):
             raise ValueError("Repair proposal commit mismatch.")
         return self
+
+
+class DeliveryJobSummary(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    job_id: UUID
+    status: DeliveryStatus
+    repository: str
+    pull_number: int | None = None
+    target_ref: str | None = None
+    source_commit_sha: str
+    trigger: Literal["pull_request", "ci_failure"]
+    findings: int = Field(ge=0)
+    has_proposed_fix: bool
+    created_at: datetime
 
 
 class DeliveryJob(BaseModel):

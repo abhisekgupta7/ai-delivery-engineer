@@ -1,0 +1,8 @@
+{
+  "id": "py-clean-in-query",
+  "repository": "orders-api",
+  "kind": "clean",
+  "title": "Load several products at once",
+  "description": "Replaces one query per product on the cart page. Carts hold at most 50 products.",
+  "bugs": []
+}

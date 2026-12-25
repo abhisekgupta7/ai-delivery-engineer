@@ -1,0 +1,18 @@
+{
+  "id": "ts-price-sort",
+  "repository": "storefront",
+  "kind": "bug",
+  "title": "Add price range for the filter",
+  "description": "The product filter needs the cheapest and most expensive price.",
+  "bugs": [
+    {
+      "summary": "sort() without a comparator orders numbers as text, so 10000 sorts before 900.",
+      "category": "correctness",
+      "file": "src/filter.ts",
+      "lines": [
+        "const sorted = [...pricesCents].sort();",
+        "return { min: sorted[0]"
+      ]
+    }
+  ]
+}
