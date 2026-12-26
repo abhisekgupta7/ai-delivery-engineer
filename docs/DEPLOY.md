@@ -4,7 +4,6 @@
 |---|---|
 | Website and console | Vercel |
 | API, worker and PostgreSQL | Railway, Free plan |
-| Login | Auth0, or any other OIDC provider |
 
 Railway's Free plan includes $5 of usage a month and needs no card. Idle, the
 container and database used about 180 MB of memory together, which is roughly
@@ -19,11 +18,21 @@ Import the repository and keep the repository root as Root Directory.
 `vercel.json` selects the `frontend` folder. No variables are needed for the
 website and the evaluation pages.
 
-## 2. Login on Auth0
+## 2. Owner sign-in
 
-1. Create an API. Use `ai-delivery-engineer` as its identifier, and RS256.
-2. Create a Machine to Machine application, and authorize it for that API.
-3. Keep its domain, client ID and client secret at hand.
+One person approves fixes, so no login provider is needed. From `backend/`:
+
+```powershell
+python scripts\owner_token.py | Set-Clipboard
+```
+
+The first run creates a private key in `backend/secrets/`, which Git ignores, and
+the matching public key in `frontend/public/jwks.json`. Commit the public key and
+deploy the website, because the backend reads it from there. Each run copies a new
+token that is valid for 24 hours. Treat it like a password.
+
+For a team, use any OIDC provider instead by changing the five login variables
+below.
 
 ## 3. Backend on Railway
 
@@ -41,11 +50,11 @@ GITHUB_WEBHOOK_SECRET=
 GITHUB_PRIVATE_KEY=            # the whole .pem file, with its line breaks
 GEMINI_API_KEY=
 GEMINI_MODEL=gemini-3.5-flash-lite
-OIDC_ISSUER=https://<auth0-domain>/     # the last slash matters
+OIDC_ISSUER=ai-delivery-engineer-owner
 OIDC_AUDIENCE=ai-delivery-engineer
-OIDC_JWKS_URL=https://<auth0-domain>/.well-known/jwks.json
-PLATFORM_BOOTSTRAP_ISSUER=https://<auth0-domain>/
-PLATFORM_BOOTSTRAP_SUBJECT=<client-id>@clients
+OIDC_JWKS_URL=https://<vercel-domain>/jwks.json
+PLATFORM_BOOTSTRAP_ISSUER=ai-delivery-engineer-owner
+PLATFORM_BOOTSTRAP_SUBJECT=owner
 METRICS_TOKEN=                 # any long random text
 ```
 
@@ -57,16 +66,24 @@ Leave the comments out. Generate a public domain, then open
 1. In the GitHub App, set the webhook URL to
    `https://<railway-domain>/api/v1/webhooks/github`.
 2. In Vercel, set `BACKEND_URL` to `https://<railway-domain>` and redeploy.
-3. Get a token. It is valid for 24 hours:
+3. Register your repository. Run this from `backend/`, with your own values:
 
 ```powershell
-$login = @{
-    grant_type = "client_credentials"; audience = "ai-delivery-engineer"
-    client_id = "<client-id>"; client_secret = "<client-secret>"
+$api = "https://<railway-domain>/api/v1/platform/organizations"
+$installation = 12345678   # the number at the end of the installation's URL
+$headers = @{ Authorization = "Bearer $(python scripts\owner_token.py)" }
+function Send($url, $body) {
+    Invoke-RestMethod $url -Method Post -Headers $headers `
+        -ContentType "application/json" -Body ($body | ConvertTo-Json)
 }
-(Invoke-RestMethod "https://<auth0-domain>/oauth/token" -Method Post -Body $login).access_token
+$org = Send $api @{ slug = "my-team" }
+$headers["X-Organization-ID"] = $org.organization_id
+$base = "$api/$($org.organization_id)"
+Send "$base/github-installations" @{ installation_id = $installation }
+Send "$base/repositories" @{
+    owner = "<owner>"; repository = "<repo>"; installation_id = $installation
+}
 ```
 
-4. Register your repository as in step 4 of the README, with this token and
-   `$api = "https://<railway-domain>/api/v1"`.
-5. Sign in to the console with the token, and open a pull request.
+4. Copy a token as in step 2, sign in to the console with it, and open a pull
+   request.

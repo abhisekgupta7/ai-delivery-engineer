@@ -9,7 +9,9 @@ request, and the repository's own CI then checks it.
 
 **Status:** working prototype. The backend runs end to end on real GitHub pull
 requests, with a web console for approving fixes. It is measured on a labelled
-test set, and has no public deployment yet.
+test set.
+
+**[See the live results](https://frontend-nine-lake-74.vercel.app/evals)**
 
 ## See it work
 
@@ -250,4 +252,4 @@ frontend/                  Website and approval console
 - Evaluation on real, larger pull requests
 - Reject patches that remove code unrelated to the finding
 - One combined patch when review and CI find the same problem
-- A public deployment
+- A publicly hosted backend
