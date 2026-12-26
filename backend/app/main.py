@@ -1,4 +1,5 @@
 import asyncio
+import hmac
 import os
 import re
 import shutil
@@ -7,7 +8,7 @@ import sys
 import time
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, Response
+from fastapi import FastAPI, Header, HTTPException, Response
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError, SQLAlchemyError
@@ -21,6 +22,7 @@ from app.core.metrics import (
     set_gauge,
 )
 from app.core.config import settings
+from app.integrations.github.auth import get_private_key
 from app.modules.delivery.store import get_delivery_store
 from app.modules.delivery.worker import get_delivery_worker
 
@@ -134,7 +136,14 @@ def readiness(response: Response) -> dict[str, object]:
 
 
 @app.get("/metrics", include_in_schema=False)
-def metrics() -> Response:
+def metrics(authorization: str | None = Header(None)) -> Response:
+    # Set METRICS_TOKEN wherever this address can be reached from outside.
+    token = os.getenv("METRICS_TOKEN", "").strip()
+    if token and not hmac.compare_digest(
+        (authorization or "").encode(),
+        f"Bearer {token}".encode(),
+    ):
+        raise HTTPException(status_code=401, detail="Metrics need a token.")
     try:
         current = get_delivery_store().operational_metrics()
         set_metrics_gauges(current)
@@ -160,20 +169,12 @@ def set_metrics_gauges(values: dict[str, int | float]) -> None:
 def _github_configuration_ready() -> bool:
     app_id = os.getenv("GITHUB_APP_ID", "").strip()
     webhook_secret = os.getenv("GITHUB_WEBHOOK_SECRET", "").strip()
-    key_path = os.getenv("GITHUB_PRIVATE_KEY_PATH", "").strip()
-    if not app_id.isdigit() or not webhook_secret or not key_path:
+    if not app_id.isdigit() or not webhook_secret:
         return False
-    resolved = make_url_path(key_path)
-    return resolved.is_file()
-
-
-def make_url_path(value: str):
-    from pathlib import Path
-
-    path = Path(value)
-    if not path.is_absolute():
-        path = Path(__file__).resolve().parents[1] / path
-    return path
+    try:
+        return "PRIVATE KEY" in get_private_key()
+    except (OSError, RuntimeError, UnicodeDecodeError):
+        return False
 
 
 def _database_ready() -> bool:

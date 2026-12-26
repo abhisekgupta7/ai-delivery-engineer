@@ -455,6 +455,18 @@ def _percent(part: int, whole: int) -> str:
     return f"{part}/{whole} ({part / whole:.0%})" if whole else "n/a"
 
 
+def measures_below(summary: dict[str, int], percent: int) -> list[str]:
+    return [
+        label
+        for label, part, whole in (
+            ("bugs caught", "bugs_caught", "bugs_total"),
+            ("working fixes", "fixes_passed", "fixes_total"),
+            ("clean pull requests left alone", "clean_passed", "clean_total"),
+        )
+        if 100 * summary[part] < percent * summary[whole]
+    ]
+
+
 def to_markdown(report: dict[str, Any]) -> str:
     s = report["summary"]
     lines = [
@@ -511,6 +523,13 @@ def main() -> int:
         action="store_true",
         help="report the runs saved so far, without new requests",
     )
+    parser.add_argument(
+        "--fail-under",
+        type=int,
+        default=0,
+        metavar="PERCENT",
+        help="exit with 1 if fewer bugs are caught or fixed than this",
+    )
     parser.add_argument("--rescore", type=Path, metavar="REPORT")
     args = parser.parse_args()
 
@@ -557,6 +576,9 @@ def main() -> int:
     print(_save(report, name))
     if report["summary"]["failed_runs"]:
         print("Some runs failed. They are counted as misses.")
+    if below := measures_below(report["summary"], args.fail_under):
+        print(f"Below {args.fail_under}%: {', '.join(below)}.")
+        return 1
     return 0
 
 

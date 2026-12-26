@@ -254,3 +254,16 @@ def test_publishing_refuses_reports_that_do_not_belong_together(change):
     }[change]
     with pytest.raises(ValueError):
         publish.build([_report(cases, False)], after, cases)
+
+
+def test_a_minimum_score_names_what_is_below_it():
+    summary = {
+        "bugs_caught": 9,
+        "bugs_total": 10,
+        "fixes_passed": 8,
+        "fixes_total": 10,
+        "clean_passed": 0,
+        "clean_total": 0,
+    }
+    assert run_suite.measures_below(summary, 90) == ["working fixes"]
+    assert run_suite.measures_below(summary, 0) == []
