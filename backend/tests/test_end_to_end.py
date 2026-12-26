@@ -27,6 +27,7 @@ from sqlalchemy.engine import make_url
 from app import main
 from app.api.v1 import delivery, platform
 from app.api.v1.webhooks import github as webhook
+from app.core import config as app_config
 from app.integrations.gemini.client import GeminiClient
 from app.modules.ci import delivery_store as webhook_store
 from app.modules.delivery import store as job_store
@@ -214,6 +215,11 @@ def github(monkeypatch):
             installation_token,
         )
     monkeypatch.setattr(platform, "get_installation_metadata", installation)
+    # Reviews refuse to start without a key, even though none is used here.
+    monkeypatch.setattr(app_config, "settings", replace(
+        app_config.settings,
+        gemini_api_key="test",
+    ))
     monkeypatch.setattr(GeminiClient, "__init__", lambda _self: None)
     monkeypatch.setattr(GeminiClient, "close", lambda _self: asyncio.sleep(0))
     monkeypatch.setattr(GeminiClient, "generate_structured", answer)
